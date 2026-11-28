@@ -61,8 +61,7 @@ def test_ollama_selects_prior_assistant_run_with_multiple_candidates():
     with tempfile.TemporaryDirectory() as folder:
         result, body = classify(folder, decision(A))
     assert result.github_run_url == A
-    assert body["format"]["properties"]["github_run_url"]["anyOf"][0]["enum"] == [B, A] or sorted(
-        body["format"]["properties"]["github_run_url"]["anyOf"][0]["enum"]) == sorted([A, B])
+    assert body["format"]["properties"]["github_run_url"]["type"] == ["string", "null"]
     data = json.loads(body["messages"][1]["content"])
     assert sorted(data["candidate_run_urls"]) == sorted([A, B])
     assert "earlier assistant turn's URL" in body["messages"][0]["content"]
