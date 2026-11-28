@@ -477,6 +477,20 @@ def main():
                     step = ("Historische Antwort: die GitHub-Freigabe ist nur für "
                             "die letzte unveränderte ChatGPT-Antwort möglich.")
             self.overview.setText(headline)
+            # Color encodes a verified outcome, not the Ollama DONE status.
+            if (link and link["approved"] and link["run"]
+                    and link["run"]["status"] == "completed"):
+                color = ("#208050" if link["run"].get("conclusion") == "success"
+                         else "#ae4242")
+                self.overview.setStyleSheet(
+                    "QLabel#taskOverview { padding: 12px; border: 2px solid " +
+                    color + "; border-radius: 6px; background: "
+                    "palette(alternate-base); font-size: 14px; font-weight: 600; }")
+            else:
+                self.overview.setStyleSheet(
+                    "QLabel#taskOverview { padding: 12px; border: 1px solid "
+                    "palette(mid); border-radius: 6px; background: "
+                    "palette(alternate-base); font-size: 14px; font-weight: 600; }")
             self.analysis_explanation.setText(explanation)
             if task:
                 self.analysis_source.setText(
