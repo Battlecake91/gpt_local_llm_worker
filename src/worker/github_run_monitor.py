@@ -20,7 +20,7 @@ RUN_PATH = re.compile(r"^/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/actions/runs/([1-9
 # Extract candidates from untrusted captured text. Only a fully validated
 # GitHub run URL is eligible for Ollama to choose; the model cannot invent one.
 RUN_LINK_IN_TEXT = re.compile(
-    r"https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
+    r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
     r"/actions/runs/[1-9][0-9]{0,18}/?"
 )
 
