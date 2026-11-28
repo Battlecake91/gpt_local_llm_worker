@@ -184,3 +184,20 @@ py -m worker.chat_sync_gui
 ```
 
 Der vorhandene Ollama-Profilpfad und das persistente Entwicklungstoken bleiben bestehen. Siehe [WIP-Dokumentation](docs/work-in-progress/ollama-github-run-selection-20261128.md).
+
+## Übersichtlichere Chat-Aufgaben-GUI (Entwicklung)
+
+Auf `feature/clear-task-workflow-gui-20261128` ist die GUI auf einen Vorgang ausgerichtet: **Chat auswählen → aktuelle Aufgabe prüfen → zugehörigen GitHub-Run freigeben → Ergebnis sehen**. Die Aufgabenliste zeigt nur Entscheidungen des gewählten Chats; der zugehörige Workflow erscheint unmittelbar darunter. Technische Ollama-Details, der vollständige Chatverlauf und die manuelle GitHub-Überwachung sind standardmäßig eingeklappt, bleiben aber erreichbar.
+
+Der Klassifikator akzeptiert nun auch von Ollama als `[Titel](https://github.com/.../actions/runs/ID)` oder in Backticks formatierte GitHub-Run-Links. Er übernimmt ausschließlich tatsächlich im synchronisierten Assistentenverlauf vorhandene Run-URLs. Eine fremde oder erdachte URL bleibt verworfen. **Keine** automatische GitHub-Freigabe, SSH-Ausführung oder Browsernachricht.
+
+Nach dem Update die GUI neu starten und eine bereits klassifizierte Antwort mit vorher verworfenem URL-Vorschlag über **Letzte Antwort neu analysieren** erneut prüfen:
+
+```powershell
+git fetch origin
+git switch feature/clear-task-workflow-gui-20261128
+git pull --ff-only
+py -m worker.chat_sync_gui
+```
+
+Pairing-Datei, Extension-ID und Entwicklungstoken bleiben unverändert. Weitere Details: [WIP](docs/work-in-progress/clear-task-workflow-gui-20261128.md).
