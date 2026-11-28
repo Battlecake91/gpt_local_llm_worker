@@ -223,9 +223,9 @@ def main():
             self.refresh()
 
         def toggle_section(self, section, checked):
-            for child in section.findChildren(QWidget):
-                if child is not section:
-                    child.setVisible(checked)
+            for child in section.findChildren(
+                    QWidget, options=Qt.FindDirectChildrenOnly):
+                child.setVisible(checked)
 
         def refresh(self):
             tasks.tick()
