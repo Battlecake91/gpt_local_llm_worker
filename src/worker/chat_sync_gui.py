@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import signal
 import sys
 import threading
 from pathlib import Path
@@ -578,6 +579,16 @@ def main():
     app = QApplication(sys.argv[:1])
     window = Window()
     window.show()
+
+    # Qt's native event loop may starve Python's SIGINT handler on Windows.
+    # This lightweight timer gives Python an opportunity to process Ctrl+C.
+    try:
+        signal.signal(signal.SIGINT, lambda *_: app.quit())
+    except (ValueError, OSError):
+        pass
+    signal_pump = QTimer()
+    signal_pump.timeout.connect(lambda: None)
+    signal_pump.start(200)
     return app.exec()
 
 
