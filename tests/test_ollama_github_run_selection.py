@@ -110,6 +110,28 @@ def test_empty_candidate_list_rejects_llm_link_without_error():
         assert data["candidate_run_urls"] == []
 
 
+def test_markdown_formatted_model_run_is_canonicalized():
+    with tempfile.TemporaryDirectory() as folder:
+        result, _ = classify(folder, decision(f"[Workflow]({A})"))
+    assert result.action == "WAIT_GITHUB_ACTIONS"
+    assert result.github_run_url == A
+    assert "nicht belegt" not in result.reason
+
+
+def test_backtick_formatted_model_run_is_canonicalized():
+    with tempfile.TemporaryDirectory() as folder:
+        result, _ = classify(folder, decision(f"`{A}`"))
+    assert result.github_run_url == A
+
+
+def test_markdown_link_to_unlisted_run_is_not_accepted():
+    with tempfile.TemporaryDirectory() as folder:
+        result, _ = classify(folder, decision(f"[Workflow]({FAKE})"))
+    assert result.action == "WAIT_GITHUB_ACTIONS"
+    assert result.github_run_url is None
+    assert "nicht belegt" in result.reason
+
+
 def test_valid_earlier_link_can_be_proposed_and_approved_without_network():
     with tempfile.TemporaryDirectory() as folder:
         store = ChatStore(Path(folder) / "chat.sqlite")
