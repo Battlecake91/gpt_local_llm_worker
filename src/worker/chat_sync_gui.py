@@ -18,7 +18,7 @@ from worker.chat_gui_pairing import (
 )
 from worker.chat_task_classifier import ChatTaskClassifier
 from worker.chat_tasks import ChatTaskEngine, ACTIONS_REQUIRING_USER
-from worker.github_run_monitor import GitHubMonitorError, GitHubRunMonitor
+from worker.github_run_monitor import GitHubMonitorError, GitHubRunMonitor, extract_run_urls
 from worker.github_task_links import TaskRunLinks
 
 
@@ -108,6 +108,9 @@ def main():
             self.analyze_button.clicked.connect(self.analyze_selected)
             self.analyze_button.setEnabled(False)
             chat_layout.addWidget(self.analyze_button)
+            self.chat_diagnostic = QLabel("Noch kein Chat ausgewählt.")
+            self.chat_diagnostic.setWordWrap(True)
+            chat_layout.addWidget(self.chat_diagnostic)
             splitter.addWidget(chat_column)
 
             messages_column = QWidget()
@@ -211,8 +214,6 @@ def main():
                 item = self.chats.item(index)
                 if item.text() != label:
                     item.setText(label)
-            self.render_messages(self.chats.currentRow())
-
             visible = {c["conversation_id"] for c in self.chats_data if c["online"]}
             self.tasks_data = tasks.ledger.list(visible)
             active_chat_map = {
@@ -255,6 +256,7 @@ def main():
                 if item.text() != display:
                     item.setText(display)
             self.render_task(self.task_list.currentRow())
+            self.render_messages(self.chats.currentRow())
             self.render_github_runs()
             self.notify_user_tasks()
 
@@ -275,13 +277,44 @@ def main():
                 if self.messages.toPlainText():
                     self.messages.clear()
                 self.analyze_button.setEnabled(False)
+                self.chat_diagnostic.setText("Kein aktiver Chat ausgewählt.")
                 return
             chat = self.chats_data[index]
             records = store.messages(chat["tab_id"])
-            self.analyze_button.setEnabled(
+            can_analyze = (
                 chat["online"] and bool(records) and
                 not chat["generating"] and records[-1]["role"] == "assistant"
                 and records[-1]["complete"])
+            self.analyze_button.setEnabled(can_analyze)
+            if chat["generating"]:
+                info = "Antwort wird noch generiert."
+            elif not can_analyze:
+                info = "Keine abgeschlossene Assistentenantwort zur Analyse."
+            else:
+                from worker.chat_tasks import identity
+                current_id = identity(chat["conversation_id"], records[-1])
+                current_task = next(
+                    (task for task in self.tasks_data
+                     if task["task_id"] == current_id), None)
+                urls = sorted({
+                    url for record in records if record["role"] == "assistant"
+                    for url in extract_run_urls(record["text"])
+                })
+                if current_task:
+                    info = (
+                        "Letzte Antwort: " + current_task["status"] + " / " +
+                        (current_task["action"] or "-") +
+                        " | Ollama-Run: " +
+                        (current_task.get("github_run_url") or "keiner"))
+                    if current_task["status"] == "ERROR":
+                        info += " | Fehler: " + (current_task["reason"] or "-")
+                else:
+                    info = "Letzte Antwort noch nicht analysiert."
+                info += " | GitHub-Run-Links im Chat: " + str(len(urls))
+                if not current_task or current_task["action"] != "WAIT_GITHUB_ACTIONS":
+                    info += " | Bei Bedarf 'Letzte Antwort jetzt analysieren' drücken."
+            if self.chat_diagnostic.text() != info:
+                self.chat_diagnostic.setText(info)
             scroll = self.messages.verticalScrollBar()
             pos = scroll.value()
             output = "\n\n".join(
@@ -325,6 +358,7 @@ def main():
                 "\nTitel: " + (row["title"] or "-") +
                 "\nBegründung: " + (row["reason"] or "-") +
                 "\nModell: " + (row["model"] or "-") +
+                "\nOllama GitHub-Run: " + (row.get("github_run_url") or "-") +
                 "\nKontext gekürzt: " + ("Ja" if row["context_truncated"] else "Nein") +
                 "\n\nHinweis: Nur Klassifikation. Es wird nichts ausgeführt.")
             if self.task_details.toPlainText() != detail:
