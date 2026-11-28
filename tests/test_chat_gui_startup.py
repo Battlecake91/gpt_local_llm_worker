@@ -27,10 +27,40 @@ def test_gui_chat_message_analysis_navigation(tmp_path):
             win.refresh()
             if win.chats.count() != 2 or win.message_list.count() != 4:
                 raise RuntimeError("chat_or_message_list_missing")
+            if win.technical_group.isChecked() or win.advanced_github.isChecked():
+                raise RuntimeError("optional_sections_should_start_closed")
+            if not win.technical_content.isHidden() or not win.github_content.isHidden():
+                raise RuntimeError("qt_optional_panel_contents_are_still_visible")
+            if win.github_message.isVisible():
+                raise RuntimeError("stale_manual_feedback_visible_at_start")
+            if win.github_watch_button.isEnabled():
+                raise RuntimeError("empty_github_url_should_not_be_submittable")
+            win.technical_group.setChecked(True)
+            self.processEvents()
+            if not win.technical_content.isVisible():
+                raise RuntimeError("diagnostic_contents_do_not_expand")
+            win.technical_group.setChecked(False)
+            self.processEvents()
+            if not win.technical_content.isHidden():
+                raise RuntimeError("diagnostic_contents_do_not_collapse")
+            win.advanced_github.setChecked(True)
+            self.processEvents()
+            if not win.github_content.isVisible():
+                raise RuntimeError("manual_github_contents_do_not_expand")
+            win.advanced_github.setChecked(False)
+            self.processEvents()
+            if not win.github_content.isHidden():
+                raise RuntimeError("manual_github_contents_do_not_collapse")
             if win.message_list.currentRow() != 3:
                 raise RuntimeError("latest_message_not_selected_by_default")
             if "GitHub-Run wartet auf Freigabe" not in win.overview.text():
                 raise RuntimeError("latest_message_analysis_missing")
+            if "Klassifikation: DONE" in win.analysis_explanation.text():
+                raise RuntimeError("technical_codes_in_primary_analysis")
+            if "mock-qwen" not in win.analysis_source.text():
+                raise RuntimeError("model_source_not_identified")
+            if "GitHub: Freigabe erforderlich" not in win.message_list.item(3).text():
+                raise RuntimeError("github_state_not_visible_in_message_list")
             if "Der Workflow läuft" not in win.messages.toPlainText():
                 raise RuntimeError("selected_message_preview_missing")
             if not win.approve_run.isEnabled() or not win.approve_run.isVisible():
@@ -53,6 +83,8 @@ def test_gui_chat_message_analysis_navigation(tmp_path):
             self.processEvents()
             if "Alter CI-Workflow" != win.selected_task["title"]:
                 raise RuntimeError("historical_assistant_task_not_retrieved")
+            if "Keine Folgeaktion" not in win.message_list.item(1).text():
+                raise RuntimeError("history_message_status_not_plain_language")
             if win.approve_run.isVisible() or win.analyze_button.isVisible():
                 raise RuntimeError("historical_answer_must_not_receive_fresh_approval")
 
@@ -79,6 +111,15 @@ def test_gui_chat_message_analysis_navigation(tmp_path):
             self.processEvents()
             if not win.analyze_button.isVisible():
                 raise RuntimeError("latest_assistant_manual_analysis_missing")
+            win.advanced_github.setChecked(True)
+            self.processEvents()
+            win.github_url.setText("https://github.com/test/repo/actions/runs/123")
+            if not win.github_watch_button.isEnabled():
+                raise RuntimeError("typed_url_does_not_enable_manual_monitor")
+            win.set_github_feedback("Alter Fehler")
+            win.github_url.clear()
+            if win.github_message.isVisible() or win.github_watch_button.isEnabled():
+                raise RuntimeError("manual_feedback_not_cleared_on_url_edit")
             if win.github_heading.isHidden():
                 raise RuntimeError("github_section_hidden_for_linked_task")
             print("GUI_MESSAGE_NAVIGATION_OK", flush=True)
