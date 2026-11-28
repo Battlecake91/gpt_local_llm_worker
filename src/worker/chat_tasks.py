@@ -193,8 +193,10 @@ class ChatTaskEngine:
                     decision = self.classifier.classify(messages)
                 except Exception as exc:
                     # No raw prompt text or secrets in persisted error details.
-                    self.ledger.update(task_id, "ERROR", error=type(exc).__name__ +
-                                       ": " + str(exc)[:200])
+                    self.ledger.update(task_id, "ERROR", error=(
+                        str(exc) if type(exc).__name__ in
+                        {"ClassificationError", "AnalysisError"} else
+                        "unexpected_classifier_failure"))
                     continue
                 if not self._still_current(tab_id, conversation_id, task_id):
                     self.ledger.update(task_id, "STALE", error="chat_closed_or_changed")
