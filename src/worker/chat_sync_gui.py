@@ -332,7 +332,7 @@ def main():
                 result = (run["conclusion"] or run["status"]).upper()
                 state = "Aktiv" if run["active"] else "Beendet"
                 message = (f'{result} | {state} | {run["name"] or "GitHub Actions"}'
-                           f'\\n{run["url"]}')
+                           f'\n{run["url"]}')
                 item = self.github_runs.item(i)
                 if item.text() != message:
                     item.setText(message)
