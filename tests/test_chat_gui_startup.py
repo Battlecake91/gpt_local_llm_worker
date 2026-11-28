@@ -51,7 +51,7 @@ def test_gui_chat_message_analysis_navigation(tmp_path):
             # Earlier assistant response has its OWN persisted task.
             win.message_list.setCurrentRow(1)
             self.processEvents()
-            if "Alter CI-Workflow" not in win.analysis_explanation.text():
+            if "Alter CI-Workflow" != win.selected_task["title"]:
                 raise RuntimeError("historical_assistant_task_not_retrieved")
             if win.approve_run.isVisible() or win.analyze_button.isVisible():
                 raise RuntimeError("historical_answer_must_not_receive_fresh_approval")
