@@ -41,3 +41,10 @@ py -m worker.chat_sync_gui --extension-id 'DEINE_TATSAECHLICHE_32_ZEICHEN_ID'
 ## Prüfungen
 - Test-Suite mit `httpx.MockTransport` ohne realen Ollama-Server: vollständiger Kontext, Schema-/Fehlerfälle, parallele Chats, keine Mehrfachverarbeitung, manual retry, Stale-Turn.
 - CI unter `.github/workflows/tests.yml` für diesen Branch.
+
+## Windows-Live-Befund und UI-Fix (2026-11-28)
+- Benutzer bestätigt: Ollama verarbeitet echten Chatkontext und erzeugt `DONE / NO_ACTION` mit Titel, Grund und Modell `qwen3.5:4b`. Klassifikationsstrecke technisch funktionsfähig.
+- UI-Mangel: Auswahl von Chat- und Aufgabentext verschwindet nach ca. 1,5 s. Ursache: `Window.refresh()` hat bei jedem Poll `QListWidget.clear()`/Neuaufbau verwendet und `QTextEdit.setPlainText()` für Aufgabendetails **auch bei identischem Inhalt** aufgerufen.
+- Korrektur: Chat- und Aufgabenlisten werden nur bei geänderter ID-Struktur neu aufgebaut. Ansonsten werden ausschließlich veränderte Item-Texte aktualisiert. Chats erhalten stabile Tab-ID-Reihenfolge; Task-Listing stabile SQLite-Einfügereihenfolge (`rowid DESC`) statt Umbau bei jeder Statusänderung. Aufgaben-Detailtext wird nur bei tatsächlich verändertem Inhalt gesetzt, Scrollposition und vorhandene Markierung möglichst beibehalten; leere Ansicht wird nur bei vorhandenem Text geleert.
+- Ollama-Entscheidung im gezeigten Live-Test war semantisch diskutabel: `NO_ACTION` trotz ausdrücklicher Anweisung, GUI zu aktualisieren und einen Test auszuführen. Klassifikationsprompt ergänzt, damit konkrete noch offene manuelle Installations-/Testschritte als `USER_INPUT_REQUIRED` und nicht als erledigte Arbeit behandelt werden. Nur Modellinstruktion; erneuter Live-Test erforderlich, kein deterministisches Verhalten des Modells behauptet.
+- Scope: keine Änderungen an Browser-Sync, SSH, GitHub-Polling oder Auto-Send. Zur Übernahme GUI schließen, Branch aktualisieren und mit derselben tatsächlichen Extension-ID neu starten; neues Token im Browser-Popup speichern. Echte Qt-Auswahl-Abnahme unter Windows steht aus.
