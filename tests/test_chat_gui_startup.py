@@ -27,12 +27,20 @@ def test_gui_window_is_constructed_and_visible(tmp_path):
             if len(windows) != 1:
                 raise RuntimeError("expected_one_visible_chat_gui")
             win = windows[0]
+            self.processEvents()
+            win.refresh()
             if win.chats is None or win.overview is None or win.proposed_run is None:
                 raise RuntimeError("missing_primary_gui_widgets")
             if win.chats.count() != 1 or win.task_list.count() != 1:
                 raise RuntimeError("populated_chat_not_rendered")
             if win.chats.currentRow() != 0:
                 raise RuntimeError("chat_selection_missing")
+            if win.messages.toPlainText():
+                raise RuntimeError("collapsed_chat_eagerly_rendered")
+            win.chat_text_group.setChecked(True)
+            self.processEvents()
+            if "46179364959" not in win.messages.toPlainText():
+                raise RuntimeError("expanded_chat_not_rendered")
             print("GUI_SMOKE_VISIBLE", flush=True)
             return 0
 
