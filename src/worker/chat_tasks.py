@@ -92,7 +92,7 @@ class TaskLedger:
         with self.lock, self.store.connect() as db:
             rows = db.execute("""SELECT task_id,tab_id,conversation_id,
                 status,action,title,reason,model,truncated,updated_at,notified
-                FROM chat_tasks ORDER BY updated_at DESC LIMIT 300""").fetchall()
+                FROM chat_tasks ORDER BY rowid DESC LIMIT 300""").fetchall()
         result = [{
             "task_id": r[0], "tab_id": r[1], "conversation_id": r[2],
             "status": r[3], "action": r[4], "title": r[5],
