@@ -44,7 +44,7 @@ def test_provenance_shows_actual_source_and_earlier_assistant_link():
     assert "Antwort #4" in actual["source"]
     assert "Warte bitte" in actual["source"]
     assert "Ollama (qwen3.5:4b)" in actual["analysis"]
-    assert "Antwort #2" in actual["selection"]
+    assert "Assistentenantwort #2" in actual["selection"]
     assert URL in actual["selection"]
     assert "Freigabe über GUI" in actual["consent"]
     assert "SUCCESS" in actual["outcome"]
