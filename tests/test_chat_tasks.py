@@ -51,7 +51,7 @@ def client_with_answer(answer, records):
     def handler(request):
         records.append(request)
         return httpx.Response(200, json={"message": {
-            "content": json.dumps(answer, ensure_ascii=False)}})
+            "content": json.dumps({"github_run_url": None, **answer}, ensure_ascii=False)}})
     return httpx.Client(transport=httpx.MockTransport(handler))
 
 
@@ -298,7 +298,8 @@ def test_stale_chat_results_are_not_presented_as_actionable():
         def delayed(request):
             store.remove(19)
             return httpx.Response(200, json={"message":{"content":json.dumps({
-                "action":"REVIEW_COMMAND","title":"Befehl prüfen","reason":"Code"
+                "action":"REVIEW_COMMAND","title":"Befehl prüfen","reason":"Code",
+                "github_run_url":None
             })}})
         with httpx.Client(transport=httpx.MockTransport(delayed)) as client:
             engine=ChatTaskEngine(store,ChatTaskClassifier(profile(root),client))
