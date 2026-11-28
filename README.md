@@ -150,3 +150,20 @@ py -m worker.chat_sync_gui
 ```
 
 Für die unveränderte Brave-Erweiterung ist kein Reload und kein neues Pairing-Token nötig. Siehe [WIP-Übergabe](docs/work-in-progress/github-actions-readonly-20261128.md).
+
+## Chat-Aufgabe mit GitHub-Run verbinden (Phase 4)
+
+Der Branch `feature/github-task-linking-20261128` verknüpft `WAIT_GITHUB_ACTIONS`-Aufgaben mit exakt erkannten GitHub-Actions-Run-URLs in der **letzten Assistentenantwort desselben aktiven Chats**. Die Zuordnung wird persistent gespeichert, ist aber zunächst nur ein Vorschlag. Rechts in der PySide6-Aufgabenansicht wird die URL angezeigt. **Vorgeschlagenen Run überwachen** erteilt die einmalige Freigabe für genau diesen Run; erst dann beginnt die bekannte lesende GitHub-Überwachung. Kein Modell kann die Freigabe selbst auslösen.
+
+Bei mehreren verschiedenen Run-Links wird bewusst kein Vorschlag erzeugt. Ein neuer Chat, eine geänderte Antwort oder eine falsche URL verhindert die Freigabe. Der Run-Status und später sein Abschluss sind direkt bei der zugehörigen Aufgabe sichtbar. Das bereits vorhandene manuelle Eintragen von Run-URLs bleibt als Alternative erhalten. Es gibt weiterhin **keine automatische Nachricht an ChatGPT und keine SSH-Ausführung**.
+
+GUI mit dem gespeicherten Entwicklungspairing starten:
+
+```powershell
+git fetch origin
+git switch feature/github-task-linking-20261128
+git pull --ff-only
+py -m worker.chat_sync_gui
+```
+
+Siehe [Phase-4-WIP](docs/work-in-progress/github-task-linking-20261128.md).
