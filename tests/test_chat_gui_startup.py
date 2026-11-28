@@ -29,6 +29,10 @@ def test_gui_window_is_constructed_and_visible(tmp_path):
             win = windows[0]
             if win.chats is None or win.overview is None or win.proposed_run is None:
                 raise RuntimeError("missing_primary_gui_widgets")
+            if win.chats.count() != 1 or win.task_list.count() != 1:
+                raise RuntimeError("populated_chat_not_rendered")
+            if win.chats.currentRow() != 0:
+                raise RuntimeError("chat_selection_missing")
             print("GUI_SMOKE_VISIBLE", flush=True)
             return 0
 
@@ -40,6 +44,34 @@ def test_gui_window_is_constructed_and_visible(tmp_path):
     # sitecustomize is imported before -m worker.chat_sync_gui.
     source = str(Path(__file__).resolve().parents[1] / "src")
     env["PYTHONPATH"] = os.pathsep.join([str(hook_dir), source])
+    # Reproduce the user's actual case: the startup selection is populated,
+    # not an empty database with all lists initially blank.
+    from worker.chat_sync import ChatStore, ChatSnapshot
+    from worker.chat_tasks import TaskLedger, identity
+    from worker.chat_task_classifier import TaskDecision
+
+    store = ChatStore(tmp_path / "chats.sqlite")
+    store.put(ChatSnapshot.model_validate({
+        "tab_id": 42, "conversation_id": "chat-live",
+        "title": "GitHub CI Integration", "generating": False,
+        "messages": [
+            {"role": "user", "message_id": "user-1", "complete": True,
+             "text": "Bitte prüfe den Run"},
+            {"role": "assistant", "message_id": "assistant-1", "complete": True,
+             "text": "Der Workflow läuft: https://github.com/"
+                     "Battlecake91/gpt_local_llm_worker/actions/runs/46179364959"},
+        ],
+    }))
+    message = store.messages(42)[-1]
+    ledger = TaskLedger(store)
+    assert ledger.begin(42, "chat-live", message)
+    task_id = identity("chat-live", message)
+    ledger.update(task_id, "DONE", TaskDecision(
+        "WAIT_GITHUB_ACTIONS", "GitHub Workflow überwachen", "Noch offen",
+        "mock-qwen", False,
+        "https://github.com/Battlecake91/gpt_local_llm_worker/actions/runs/46179364959"
+    ))
+
     command = [
         sys.executable, "-m", "worker.chat_sync_gui",
         "--extension-id", "a" * 32,
