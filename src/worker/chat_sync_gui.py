@@ -164,6 +164,11 @@ def main():
             self.proposed_run.setObjectName("workflowSummary")
             self.proposed_run.setWordWrap(True)
             detail_layout.addWidget(self.proposed_run)
+            self.last_run_summary = QLabel("")
+            self.last_run_summary.setWordWrap(True)
+            self.last_run_summary.setObjectName("lastApprovedRun")
+            self.last_run_summary.setVisible(False)
+            detail_layout.addWidget(self.last_run_summary)
             self.approve_run = QPushButton("Diesen Workflow überwachen")
             self.approve_run.setEnabled(False)
             self.approve_run.clicked.connect(self.approve_selected_run)
@@ -358,6 +363,10 @@ def main():
                 if item.text() != display:
                     item.setText(display)
             self.render_task(self.task_list.currentRow())
+            if selected_chat and selected_chat["online"]:
+                self.render_recent_run(selected_chat["conversation_id"])
+            else:
+                self.last_run_summary.setVisible(False)
             self.render_messages(self.chats.currentRow())
             self.render_github_runs()
             self.notify_user_tasks()
@@ -480,6 +489,26 @@ def main():
                     cursor.setPosition(end, QTextCursor.KeepAnchor)
                     self.task_details.setTextCursor(cursor)
                 scroll.setValue(old_scroll)
+
+        def render_recent_run(self, conversation_id):
+            # Keep a verified, already-approved result visible even after
+            # subsequent ChatGPT answers create new Ollama task records.
+            current = (self.tasks_data[self.task_list.currentRow()]
+                       if 0 <= self.task_list.currentRow() < len(self.tasks_data)
+                       else None)
+            if current is not None and run_links.get(current["task_id"]):
+                self.last_run_summary.setVisible(False)
+                return
+            linked = run_links.latest_approved_for_conversation(conversation_id)
+            if not linked:
+                self.last_run_summary.setVisible(False)
+                return
+            run = linked["run"]
+            status = (run["conclusion"] or run["status"]).upper() if run else "NICHT ABGEFRAGT"
+            summary = "ZULETZT ÜBERWACHTER GITHUB-RUN\n" + linked["url"] + "\nStatus: " + status
+            if self.last_run_summary.text() != summary:
+                self.last_run_summary.setText(summary)
+            self.last_run_summary.setVisible(True)
 
         def render_github_runs(self):
             self.github_data = github_monitor.list()
