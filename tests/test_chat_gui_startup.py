@@ -33,6 +33,12 @@ def test_gui_window_is_constructed_and_visible(tmp_path):
                 raise RuntimeError("missing_primary_gui_widgets")
             if win.chats.count() != 1 or win.task_list.count() != 1:
                 raise RuntimeError("populated_chat_not_rendered")
+            if "GitHub-Run wartet auf Freigabe" not in win.overview.text():
+                raise RuntimeError("main_view_does_not_show_actionable_workflow_state")
+            if not win.approve_run.isEnabled():
+                raise RuntimeError("missing_explicit_approval_control")
+            if "Nächster Schritt" not in win.next_action.text() and not win.next_action.text():
+                raise RuntimeError("next_action_missing")
             if win.chats.currentRow() != 0:
                 raise RuntimeError("chat_selection_missing")
             if win.history_toggle.isChecked():
