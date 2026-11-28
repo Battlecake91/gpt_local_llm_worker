@@ -100,6 +100,22 @@ def test_reject_invalid_model_decisions(bad):
                 classifier.classify(messages())
 
 
+def test_classifier_prompt_distinguishes_finished_development_from_pending_user_test():
+    with tempfile.TemporaryDirectory() as folder:
+        root=Path(folder)
+        requests=[]
+        response={"action":"USER_INPUT_REQUIRED",
+                  "title":"GUI aktualisieren und testen",
+                  "reason":"Der Assistent verlangt einen manuellen Test"}
+        with client_with_answer(response, requests) as client:
+            result=ChatTaskClassifier(profile(root),client).classify(
+                messages("Phase 2 fertig. Aktualisiere bitte die GUI und teste sie."))
+        assert result.action=="USER_INPUT_REQUIRED"
+        instruction=json.loads(requests[0].content)["messages"][0]["content"]
+        assert "GUI update" in instruction
+        assert "not NO_ACTION" in instruction
+
+
 def test_requires_completed_final_assistant_and_reports_truncation():
     with pytest.raises(ClassificationError, match="no_completed"):
         assemble_context([{"role":"assistant","text":"still typing","complete":False}])
