@@ -3,6 +3,10 @@ const BASE = "http://127.0.0.1:8766";
 const ACTIVE = "activeTabs";
 const TOKEN = "bridgeToken";
 let inFlight = new Set();
+const syncState = new Map();
+function setSync(tabId, status, error=null, count=0) {
+  syncState.set(tabId, {status,error,messageCount:count,at:new Date().toISOString()});
+}
 
 const ready = Promise.all([
   chrome.storage.local.setAccessLevel({accessLevel:"TRUSTED_CONTEXTS"}),
@@ -68,25 +72,45 @@ async function deactivate(tabId) {
   const active=await enabled();
   if (!active[tabId]) return;
   delete active[tabId];
+  syncState.delete(tabId);
   await chrome.storage.session.set({[ACTIVE]:active});
   await api("/v2/tabs/"+tabId,"DELETE").catch(()=>{});
 }
 async function reconcileTab(tabId, conversationId) {
-  if (inFlight.has(Number(tabId))) return;
-  const tab=await chrome.tabs.get(Number(tabId)).catch(()=>null);
+  tabId=Number(tabId);
+  if (inFlight.has(tabId)) return {status:"busy"};
+  const tab=await chrome.tabs.get(tabId).catch(()=>null);
   if (!tab || parseChat(tab.url||"")!==conversationId) {
-    await deactivate(Number(tabId));
-    return;
+    await deactivate(tabId);
+    setSync(tabId,"tab_closed_or_changed");
+    return syncState.get(tabId);
   }
-  const result=await chrome.tabs.sendMessage(Number(tabId),
-    {type:"ACTIVE_REQUEST_SNAPSHOT"}).catch(()=>null);
-  if (!result?.snapshot || result.snapshot.conversation_id!==conversationId) return;
-  inFlight.add(Number(tabId));
+  let result;
   try {
-    await api("/v2/snapshot","POST",{...result.snapshot,tab_id:Number(tabId)});
-  } catch {
-    // Keep activation and retry on the next alarm. Never silently switch chat.
-  } finally { inFlight.delete(Number(tabId)); }
+    result=await chrome.tabs.sendMessage(tabId,{type:"ACTIVE_REQUEST_SNAPSHOT"});
+  } catch(e) {
+    setSync(tabId,"content_script_not_loaded",String(e.message||e).slice(0,150));
+    return syncState.get(tabId);
+  }
+  if (!result?.snapshot) {
+    setSync(tabId,"no_snapshot","Die Erweiterung empfängt noch keine Nachricht aus diesem Tab");
+    return syncState.get(tabId);
+  }
+  if(result.snapshot.conversation_id!==conversationId) {
+    setSync(tabId,"conversation_mismatch");
+    return syncState.get(tabId);
+  }
+  inFlight.add(tabId);
+  try {
+    const data=result.snapshot;
+    if(!Array.isArray(data.messages)) throw Error("invalid_snapshot_messages");
+    await api("/v2/snapshot","POST",{...data,tab_id:tabId});
+    setSync(tabId,"synced",null,data.messages.length);
+  } catch(e) {
+    setSync(tabId,"transfer_error",String(e.message||e).slice(0,150),
+      result.snapshot.messages?.length||0);
+  } finally { inFlight.delete(tabId); }
+  return syncState.get(tabId);
 }
 async function reconcileAll() {
   const active=await enabled();
@@ -120,7 +144,12 @@ chrome.runtime.onMessage.addListener((msg,sender,reply)=>{
         const data=msg.snapshot;
         if (!Array.isArray(data.messages)) return {ok:false,error:"invalid_snapshot"};
         await api("/v2/snapshot","POST",{...data,tab_id:tabId});
+        setSync(tabId,"synced",null,data.messages.length);
         return {ok:true};
+      } catch(e) {
+        setSync(tabId,"transfer_error",String(e.message||e).slice(0,150),
+          msg.snapshot?.messages?.length||0);
+        throw e;
       } finally {inFlight.delete(tabId);}
     }
     if (!sender.url?.startsWith(chrome.runtime.getURL("popup.html")))
@@ -132,7 +161,8 @@ chrome.runtime.onMessage.addListener((msg,sender,reply)=>{
       try { await verifiedHealth(); connected=true; }
       catch(e) { connectionError=String(e.message||e); }
       return {ok:true, connected, connectionError, tokenSaved:!!(await getToken()),
-        tabs:tabs.map(t=>({...t,enabled:active[t.tab_id]===t.conversation_id})),
+        tabs:tabs.map(t=>({...t,enabled:active[t.tab_id]===t.conversation_id,
+          sync:syncState.get(t.tab_id)||null})),
         count:Object.keys(active).length, extensionId:chrome.runtime.id};
     }
     if (msg.type==="ACTIVE_SET_TOKEN") {
@@ -140,6 +170,13 @@ chrome.runtime.onMessage.addListener((msg,sender,reply)=>{
         return {ok:false,error:"invalid_token"};
       await chrome.storage.local.set({[TOKEN]:msg.token});
       return {ok:true};
+    }
+    if (msg.type==="ACTIVE_SYNC_NOW") {
+      const tab=await selectedChatTab(msg.tab_id,msg.conversation_id);
+      const active=await enabled();
+      if (active[tab.id]!==msg.conversation_id)
+        return {ok:false,error:"chat_not_enabled"};
+      return {ok:true,sync:await reconcileTab(tab.id,msg.conversation_id)};
     }
     if (msg.type==="ACTIVE_TOGGLE") {
       const tab=await selectedChatTab(msg.tab_id,msg.conversation_id);
@@ -152,8 +189,8 @@ chrome.runtime.onMessage.addListener((msg,sender,reply)=>{
       await verifiedHealth();
       active[tab.id]=msg.conversation_id;
       await chrome.storage.session.set({[ACTIVE]:active});
-      void reconcileTab(tab.id,msg.conversation_id);
-      return {ok:true,active:true};
+      const sync=await reconcileTab(tab.id,msg.conversation_id);
+      return {ok:true,active:true,sync};
     }
     return {ok:false,error:"unknown_message"};
   })().then(reply,e=>reply({ok:false,error:String(e.message||e)}));
