@@ -135,57 +135,92 @@ def main():
 
         def refresh(self):
             tasks.tick()
-            selected = (self.chats_data[self.chats.currentRow()]["tab_id"]
-                        if 0 <= self.chats.currentRow() < len(self.chats_data) else None)
             self.chats_data = store.list()
-            self.chats.blockSignals(True)
-            self.chats.clear()
-            for chat in self.chats_data:
+            desired_chat_ids = [row["tab_id"] for row in self.chats_data]
+            current_chat_ids = [
+                self.chats.item(i).data(Qt.UserRole)
+                for i in range(self.chats.count())
+            ]
+            selected_chat = self.chats.currentItem()
+            selected_tab_id = (selected_chat.data(Qt.UserRole)
+                               if selected_chat else None)
+            if current_chat_ids != desired_chat_ids:
+                # Rebuild only when tabs genuinely appear/disappear/reorder.
+                # Rebuilding every 1.5s destroys text selection and list focus.
+                self.chats.blockSignals(True)
+                self.chats.clear()
+                for chat in self.chats_data:
+                    self.chats.addItem("")
+                    self.chats.item(self.chats.count() - 1).setData(
+                        Qt.UserRole, chat["tab_id"])
+                target = (desired_chat_ids.index(selected_tab_id)
+                          if selected_tab_id in desired_chat_ids
+                          else 0 if desired_chat_ids else -1)
+                self.chats.setCurrentRow(target)
+                self.chats.blockSignals(False)
+            elif self.chats.currentRow() < 0 and self.chats.count():
+                self.chats.setCurrentRow(0)
+            for index, chat in enumerate(self.chats_data):
                 state = "● LIVE" if chat["online"] else "○ Offline"
                 suffix = " | generiert" if chat["generating"] else ""
-                self.chats.addItem(
-                    f'{state}{suffix} | Tab {chat["tab_id"]}\n{chat["title"][:85]}')
-            index = next((i for i, item in enumerate(self.chats_data)
-                          if item["tab_id"] == selected),
-                         0 if self.chats_data else -1)
-            self.chats.setCurrentRow(index)
-            self.chats.blockSignals(False)
-            self.render_messages(index)
+                label = f'{state}{suffix} | Tab {chat["tab_id"]}\\n{chat["title"][:85]}'
+                item = self.chats.item(index)
+                if item.text() != label:
+                    item.setText(label)
+            self.render_messages(self.chats.currentRow())
 
             visible = {c["conversation_id"] for c in self.chats_data if c["online"]}
             self.tasks_data = tasks.ledger.list(visible)
+            desired_task_ids = [row["task_id"] for row in self.tasks_data]
+            current_task_ids = [
+                self.task_list.item(i).data(Qt.UserRole)
+                for i in range(self.task_list.count())
+            ]
             selected_task = self.task_list.currentItem()
-            selected_id = selected_task.data(Qt.UserRole) if selected_task else None
-            self.task_list.blockSignals(True)
-            self.task_list.clear()
-            for task in self.tasks_data:
+            selected_task_id = (selected_task.data(Qt.UserRole)
+                                if selected_task else None)
+            if current_task_ids != desired_task_ids:
+                self.task_list.blockSignals(True)
+                self.task_list.clear()
+                for row in self.tasks_data:
+                    self.task_list.addItem("")
+                    self.task_list.item(self.task_list.count() - 1).setData(
+                        Qt.UserRole, row["task_id"])
+                target = (desired_task_ids.index(selected_task_id)
+                          if selected_task_id in desired_task_ids
+                          else 0 if desired_task_ids else -1)
+                self.task_list.setCurrentRow(target)
+                self.task_list.blockSignals(False)
+            elif self.task_list.currentRow() < 0 and self.task_list.count():
+                self.task_list.setCurrentRow(0)
+            for index, task in enumerate(self.tasks_data):
                 label = task["title"] or task["action"] or "Analyse läuft"
-                self.task_list.addItem(
-                    f'{task["status"]}: {label[:100]}\n'
-                    f'{task["conversation_id"][:18]} | {task["model"] or "LLM ausstehend"}')
-                self.task_list.item(self.task_list.count()-1).setData(
-                    Qt.UserRole, task["task_id"])
-            row = next((i for i, item in enumerate(self.tasks_data)
-                        if item["task_id"] == selected_id),
-                       0 if self.tasks_data else -1)
-            self.task_list.setCurrentRow(row)
-            self.task_list.blockSignals(False)
-            self.render_task(row)
+                display = (
+                    f'{task["status"]}: {label[:100]}\\n'
+                    f'{task["conversation_id"][:18]} | '
+                    f'{task["model"] or "LLM ausstehend"}')
+                item = self.task_list.item(index)
+                if item.text() != display:
+                    item.setText(display)
+            self.render_task(self.task_list.currentRow())
             self.notify_user_tasks()
 
             try:
                 profile, _ = classifier.profiles.load()
-                self.model_status.setText(
+                model_line = (
                     f'Ollama: {profile["name"]} | {profile["model"]} | '
                     f'{profile["url"]} | Warteschlange: {tasks.jobs.qsize()}')
             except Exception as exc:
-                self.model_status.setText(
+                model_line = (
                     "Ollama-Profil: " + type(exc).__name__ +
                     " (Konfiguration prüfen, Modellanalyse eventuell nicht verfügbar)")
+            if self.model_status.text() != model_line:
+                self.model_status.setText(model_line)
 
         def render_messages(self, index):
             if not 0 <= index < len(self.chats_data):
-                self.messages.clear()
+                if self.messages.toPlainText():
+                    self.messages.clear()
                 self.analyze_button.setEnabled(False)
                 return
             chat = self.chats_data[index]
@@ -207,10 +242,11 @@ def main():
 
         def render_task(self, index):
             if not 0 <= index < len(self.tasks_data):
-                self.task_details.clear()
+                if self.task_details.toPlainText():
+                    self.task_details.clear()
                 return
             row = self.tasks_data[index]
-            self.task_details.setPlainText(
+            detail = (
                 "Status: " + row["status"] +
                 "\nAktion: " + (row["action"] or "-") +
                 "\nTitel: " + (row["title"] or "-") +
@@ -218,6 +254,21 @@ def main():
                 "\nModell: " + (row["model"] or "-") +
                 "\nKontext gekürzt: " + ("Ja" if row["context_truncated"] else "Nein") +
                 "\n\nHinweis: Nur Klassifikation. Es wird nichts ausgeführt.")
+            if self.task_details.toPlainText() != detail:
+                cursor = self.task_details.textCursor()
+                start, end = cursor.selectionStart(), cursor.selectionEnd()
+                scroll = self.task_details.verticalScrollBar()
+                old_scroll = scroll.value()
+                self.task_details.setPlainText(detail)
+                # Preserve an existing selection if the refreshed text still
+                # contains the same character offsets (e.g. minor status edit).
+                if start != end and end <= len(detail):
+                    cursor = self.task_details.textCursor()
+                    cursor.setPosition(start)
+                    from PySide6.QtGui import QTextCursor
+                    cursor.setPosition(end, QTextCursor.KeepAnchor)
+                    self.task_details.setTextCursor(cursor)
+                scroll.setValue(old_scroll)
 
         def analyze_selected(self):
             idx = self.chats.currentRow()
