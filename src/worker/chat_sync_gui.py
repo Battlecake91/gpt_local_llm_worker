@@ -21,6 +21,7 @@ from worker.chat_task_classifier import ChatTaskClassifier
 from worker.chat_tasks import ChatTaskEngine, ACTIONS_REQUIRING_USER, identity
 from worker.github_run_monitor import GitHubMonitorError, GitHubRunMonitor, extract_run_urls
 from worker.github_task_links import TaskRunLinks
+from worker.task_dashboard import task_view
 
 
 def main():
@@ -71,7 +72,7 @@ def main():
     class Window(QMainWindow):
         def __init__(self):
             super().__init__()
-            self.setWindowTitle("GPT Local Worker | Chat- und Aufgabenmonitor")
+            self.setWindowTitle("GPT Local Worker | Arbeitsübersicht 2.0")
             self.resize(1400, 800)
             self.chats_data = []
             self.tasks_data = []
@@ -85,7 +86,8 @@ def main():
             layout.setContentsMargins(12, 12, 12, 12)
             layout.setSpacing(8)
 
-            banner = QLabel("CHAT  →  AUFGABE  →  GITHUB-RUN  →  ERGEBNIS   |   Nur lesend, kein SSH oder Auto-Send")
+            banner = QLabel("GPT LOCAL WORKER   |   Arbeitsübersicht 2.0")
+            banner.setStyleSheet("font-size: 18px; font-weight: 600; padding: 6px 0;")
             layout.addWidget(banner, 0)
             header = QHBoxLayout()
             self.status = QLabel(
@@ -102,7 +104,7 @@ def main():
             chat_column = QWidget()
             chat_layout = QVBoxLayout(chat_column)
             chat_layout.setContentsMargins(0, 0, 0, 0)
-            chat_layout.addWidget(QLabel("1  CHAT AUSWÄHLEN"))
+            chat_layout.addWidget(QLabel("CHATS"))
             self.chats = QListWidget()
             self.chats.setObjectName("activeChatList")
             self.chats.currentRowChanged.connect(self.refresh)
@@ -114,7 +116,7 @@ def main():
             self.chat_diagnostic = QLabel("Noch kein Chat ausgewählt.")
             self.chat_diagnostic.setObjectName("chatDiagnostic")
             self.chat_diagnostic.setWordWrap(True)
-            chat_layout.addWidget(self.chat_diagnostic)
+            self.chat_diagnostic.setVisible(False)
             splitter.addWidget(chat_column)
 
             right_scroll = QScrollArea()
@@ -125,12 +127,20 @@ def main():
             detail_layout.setContentsMargins(8, 0, 4, 8)
             detail_layout.setSpacing(10)
 
-            detail_layout.addWidget(QLabel("2  AKTUELLER VORGANG"))
+            detail_layout.addWidget(QLabel("AKTUELLER ARBEITSVORGANG"))
             self.overview = QLabel("Chat auswählen, um die aktuelle Aufgabe zu sehen.")
             self.overview.setObjectName("taskOverview")
             self.overview.setWordWrap(True)
             self.overview.setMinimumHeight(60)
             detail_layout.addWidget(self.overview)
+            detail_layout.addWidget(QLabel("NÄCHSTER SCHRITT"))
+            self.next_action = QLabel("Keine Aktion erforderlich.")
+            self.next_action.setWordWrap(True)
+            self.next_action.setObjectName("nextAction")
+            self.next_action.setStyleSheet(
+                "QLabel#nextAction { padding: 10px; border: 1px solid palette(mid); "
+                "border-radius: 6px; }")
+            detail_layout.addWidget(self.next_action)
             self.overview.setStyleSheet(
                 "QLabel#taskOverview { padding: 12px; border: 1px solid "
                 "palette(mid); border-radius: 6px; background: "
@@ -149,8 +159,8 @@ def main():
             self.history_toggle.toggled.connect(self.on_history_toggled)
             self.toggle_section(self.history_toggle, False)
 
-            detail_layout.addWidget(QLabel("3  GITHUB-WORKFLOW"))
-            self.proposed_run = QLabel("Für diese Aufgabe ist kein Run vorgeschlagen.")
+            detail_layout.addWidget(QLabel("GITHUB-ACTIONS-STATUS"))
+            self.proposed_run = QLabel("Kein GitHub-Workflow für diesen Chat.")
             self.proposed_run.setObjectName("workflowSummary")
             self.proposed_run.setWordWrap(True)
             detail_layout.addWidget(self.proposed_run)
@@ -159,7 +169,7 @@ def main():
             self.approve_run.clicked.connect(self.approve_selected_run)
             detail_layout.addWidget(self.approve_run)
 
-            self.technical_group = QGroupBox("Details zur Ollama-Entscheidung")
+            self.technical_group = QGroupBox("Diagnose: Ollama, Chat-Sync und Fehlermeldungen")
             self.technical_group.setCheckable(True)
             self.technical_group.setChecked(False)
             technical_layout = QVBoxLayout(self.technical_group)
@@ -168,6 +178,7 @@ def main():
             self.task_details.setFont(QFont("Consolas", 9))
             self.task_details.setMinimumHeight(120)
             technical_layout.addWidget(self.task_details)
+            technical_layout.addWidget(self.chat_diagnostic)
             detail_layout.addWidget(self.technical_group)
 
             self.chat_text_group = QGroupBox("Vollständiger Chatverlauf")
@@ -181,7 +192,7 @@ def main():
             chat_text_layout.addWidget(self.messages)
             detail_layout.addWidget(self.chat_text_group)
 
-            self.advanced_github = QGroupBox("Erweiterte GitHub-Überwachung (manuell)")
+            self.advanced_github = QGroupBox("Weitere GitHub-Runs manuell verwalten")
             self.advanced_github.setCheckable(True)
             self.advanced_github.setChecked(False)
             github_layout = QVBoxLayout(self.advanced_github)
@@ -220,7 +231,7 @@ def main():
                     lambda checked, section=group: self.toggle_section(section, checked))
                 self.toggle_section(group, False)
 
-            self.model_status = QLabel("Ollama: noch nicht geprüft")
+            self.model_status = QLabel("Systemstatus: Ollama noch nicht geprüft")
             layout.addWidget(self.model_status, 0)
             self.tray = None
             if QSystemTrayIcon.isSystemTrayAvailable():
@@ -389,7 +400,7 @@ def main():
                 })
                 if current_task:
                     info = (
-                        "Letzte Antwort: " + current_task["status"] + " / " +
+                        "Klassifikation: " + current_task["status"] + " / " +
                         (current_task["action"] or "-") +
                         " | Ollama-Run: " +
                         (current_task.get("github_run_url") or "keiner"))
@@ -422,69 +433,21 @@ def main():
                 if self.task_details.toPlainText():
                     self.task_details.clear()
                 self.proposed_run.setText("Kein GitHub-Workflow vorgeschlagen.")
-                self.overview.setText("Für diesen Chat liegt noch keine analysierte Aufgabe vor.")
+                empty = task_view(None, None)
+                self.overview.setText(empty["headline"] + "\n" + empty["description"])
+                self.next_action.setText(empty["next_step"])
+                self.proposed_run.setText(empty["workflow"])
                 self.approve_run.setEnabled(False)
-                self.approve_run.setText("Diesen Workflow überwachen")
+                self.approve_run.setText(empty["button"])
                 return
             row = self.tasks_data[index]
             link = run_links.status(row["task_id"])
-            action_title = {
-                "WAIT_GITHUB_ACTIONS": "GitHub-Workflow",
-                "REVIEW_COMMAND": "Befehl zur Prüfung",
-                "USER_INPUT_REQUIRED": "Benutzereingabe erforderlich",
-                "NO_ACTION": "Keine Folgeaktion"
-            }.get(row["action"], "Ollama analysiert")
-            if row["status"] == "ERROR":
-                primary = "Analyse fehlgeschlagen"
-            elif row["status"] in ("QUEUED", "ANALYZING"):
-                primary = "Analyse läuft"
-            elif link and link["run"] and link["run"]["status"] == "completed":
-                primary = ("Workflow erfolgreich abgeschlossen"
-                           if link["run"]["conclusion"] == "success" else
-                           "Workflow abgeschlossen: " +
-                           (link["run"]["conclusion"] or "unbekannt"))
-            elif link and link["approved"]:
-                primary = "GitHub-Überwachung aktiv"
-            elif link:
-                primary = "GitHub-Workflow wartet auf Freigabe"
-            else:
-                primary = action_title
-            self.overview.setText(
-                primary + "\n" +
-                (row["title"] or "Noch keine Aufgabenbeschreibung.") +
-                ("\nFehler: " + row["reason"] if row["status"] == "ERROR" else ""))
-            if link:
-                run = link["run"]
-                details = (
-                    "GitHub-Run: " + link["url"] + "\n" +
-                    ("Abgeschlossen: " + (run["conclusion"] or "-").upper()
-                     if run and run["status"] == "completed" else
-                     "Wird überwacht: " + (run["status"] if run else "Startet")
-                     if link["approved"] else
-                     "Bereit zur Freigabe: bisher keine GitHub-Abfrage")
-                )
-                self.proposed_run.setText(details)
-                can_approve = (
-                    not link["approved"] and
-                    row["action"] == "WAIT_GITHUB_ACTIONS" and
-                    not (run and run["status"] == "completed"))
-                self.approve_run.setEnabled(can_approve)
-                if run and run["status"] == "completed":
-                    self.approve_run.setText(
-                        "Workflow bereits abgeschlossen: " +
-                        (run["conclusion"] or "unbekannt").upper())
-                elif link["approved"]:
-                    self.approve_run.setText("Überwachung bereits freigegeben")
-                else:
-                    self.approve_run.setText("Diesen Workflow überwachen")
-            else:
-                self.proposed_run.setText(
-                    "Workflow wartet auf Zuordnung: Ollama hat keinen belegbaren "
-                    "Run aus dem Chatverlauf ausgewählt."
-                    if row["action"] == "WAIT_GITHUB_ACTIONS" else
-                    "Diese Aufgabe benötigt keine GitHub-Überwachung.")
-                self.approve_run.setEnabled(False)
-                self.approve_run.setText("Kein Workflow zur Freigabe")
+            state = task_view(row, link)
+            self.overview.setText(state["headline"] + "\n" + state["description"])
+            self.next_action.setText(state["next_step"])
+            self.proposed_run.setText(state["workflow"])
+            self.approve_run.setText(state["button"])
+            self.approve_run.setEnabled(state["can_approve"])
             detail = (
                 "Status: " + row["status"] +
                 "\nAktion: " + (row["action"] or "-") +
