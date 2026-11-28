@@ -67,17 +67,20 @@ def test_ollama_selects_prior_assistant_run_with_multiple_candidates():
     assert "earlier assistant turn's URL" in body["messages"][0]["content"]
 
 
-def test_hallucinated_run_fails_closed():
+def test_hallucinated_run_fails_closed_without_losing_task():
     with tempfile.TemporaryDirectory() as folder:
-        with pytest.raises(ClassificationError, match="unverified_github_run_url"):
-            classify(folder, decision(FAKE))
+        result, _ = classify(folder, decision(FAKE))
+    assert result.action == "WAIT_GITHUB_ACTIONS"
+    assert result.github_run_url is None
+    assert "nicht belegt" in result.reason
 
 
 def test_other_actions_cannot_carry_github_run_url():
     with tempfile.TemporaryDirectory() as folder:
         response = {**decision(A), "action": "NO_ACTION"}
-        with pytest.raises(ClassificationError, match="unverified_github_run_url"):
-            classify(folder, response)
+        result, _ = classify(folder, response)
+    assert result.action == "NO_ACTION"
+    assert result.github_run_url is None
 
 
 def test_only_user_supplied_url_not_selectable():
@@ -87,8 +90,24 @@ def test_only_user_supplied_url_not_selectable():
             {"role": "assistant", "message_id": "a1",
              "text": "Ich kann den Link nicht verifizieren.", "complete": True}
         ]
-        with pytest.raises(ClassificationError, match="unverified_github_run_url"):
-            classify(folder, decision(A), messages)
+        result, _ = classify(folder, decision(A), messages)
+        assert result.action == "WAIT_GITHUB_ACTIONS"
+        assert result.github_run_url is None
+
+
+def test_empty_candidate_list_rejects_llm_link_without_error():
+    with tempfile.TemporaryDirectory() as folder:
+        messages = [
+            {"role": "user", "message_id": "u1",
+             "text": "Bitte überwache GitHub", "complete": True},
+            {"role": "assistant", "message_id": "a1",
+             "text": "Workflow abwarten.", "complete": True}
+        ]
+        result, request = classify(folder, decision(FAKE), messages)
+        assert result.action == "WAIT_GITHUB_ACTIONS"
+        assert result.github_run_url is None
+        data = json.loads(request["messages"][1]["content"])
+        assert data["candidate_run_urls"] == []
 
 
 def test_valid_earlier_link_can_be_proposed_and_approved_without_network():
