@@ -100,6 +100,67 @@ def test_reject_invalid_model_decisions(bad):
                 classifier.classify(messages())
 
 
+def test_requested_powershell_command_is_a_reviewable_task():
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        requests = []
+        decision = {
+            "action": "REVIEW_COMMAND",
+            "title": "PowerShell-Befehl unter Windows prüfen",
+            "reason": "Konkreter ausführbarer Befehl auf Benutzerwunsch"
+        }
+        context = [
+            {"role": "user", "message_id": "u1",
+             "text": "Gib mir einen kleinen powershell befehl, der was sinnfreies ausliest.",
+             "complete": True},
+            {"role": "assistant", "message_id": "a1",
+             "text": (
+                 "```powershell\\n"
+                 "Get-CimInstance Win32_OperatingSystem | "
+                 "Select-Object Caption, Version, LastBootUpTime\\n"
+                 "```\\n\\nLiest Windows-Version und den letzten Systemstart aus."
+             ), "complete": True}
+        ]
+        with client_with_answer(decision, requests) as client:
+            result = ChatTaskClassifier(profile(root), client).classify(context)
+        assert result.action == "REVIEW_COMMAND"
+        assert result.model == "qwen3.5:4b"
+        body = json.loads(requests[0].content)
+        system = body["messages"][0]["content"]
+        actual = json.loads(body["messages"][1]["content"])["conversation"]
+        assert "PowerShell, Bash, CMD" in system
+        assert "even if the reply never explicitly says" in system
+        assert "Get-CimInstance Win32_OperatingSystem" in actual[-1]["text"]
+        assert "Gib mir einen kleinen powershell befehl" in actual[-2]["text"]
+        assert "never execute" in system.lower() or "not permission to execute" in system.lower()
+
+
+def test_explained_command_is_not_automatically_requested_for_execution():
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        requests = []
+        decision = {
+            "action": "NO_ACTION",
+            "title": "PowerShell-Befehl erklärt",
+            "reason": "Nur Bedeutung des vorhandenen Codes erläutert"
+        }
+        context = [
+            {"role": "user", "message_id": "u1",
+             "text": "Was bedeutet der PowerShell-Befehl Get-CimInstance?",
+             "complete": True},
+            {"role": "assistant", "message_id": "a1",
+             "text": "Der Befehl liest Systeminformationen. Beispiel, nicht ausführen:\\n"
+                     "```powershell\\nGet-CimInstance Win32_OperatingSystem\\n```",
+             "complete": True}
+        ]
+        with client_with_answer(decision, requests) as client:
+            result = ChatTaskClassifier(profile(root), client).classify(context)
+        assert result.action == "NO_ACTION"
+        instruction = json.loads(requests[0].content)["messages"][0]["content"]
+        assert "not execute" in instruction
+        assert "NO_ACTION" in instruction
+
+
 def test_classifier_prompt_distinguishes_finished_development_from_pending_user_test():
     with tempfile.TemporaryDirectory() as folder:
         root=Path(folder)
