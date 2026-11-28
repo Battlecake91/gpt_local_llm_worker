@@ -545,7 +545,11 @@ def main():
                 return
             run = linked["run"]
             status = (run["conclusion"] or run["status"]).upper() if run else "NICHT ABGEFRAGT"
-            summary = "ZULETZT ÜBERWACHTER GITHUB-RUN\n" + linked["url"] + "\nStatus: " + status
+            summary = (
+                "FRÜHERER VORGANG IN DIESEM CHAT (nicht die aktuelle Antwort)\n"
+                + "Damals freigegebener GitHub-Run: " + linked["url"]
+                + "\nTatsächlicher Monitorstatus: " + status
+            )
             if self.last_run_summary.text() != summary:
                 self.last_run_summary.setText(summary)
             self.last_run_summary.setVisible(True)
