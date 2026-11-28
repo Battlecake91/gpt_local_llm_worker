@@ -157,7 +157,7 @@ def test_explained_command_is_not_automatically_requested_for_execution():
             result = ChatTaskClassifier(profile(root), client).classify(context)
         assert result.action == "NO_ACTION"
         instruction = json.loads(requests[0].content)["messages"][0]["content"]
-        assert "not execute" in instruction
+        assert "NOT permission to execute" in instruction
         assert "NO_ACTION" in instruction
 
 
