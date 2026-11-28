@@ -87,7 +87,7 @@ def main():
             layout.addWidget(banner, 0)
             header = QHBoxLayout()
             self.status = QLabel(
-                f"Bridge: 127.0.0.1:{args.port} | Extension: {args.extension_id}")
+                f"Bridge 127.0.0.1:{args.port} | Verbindungen lokal")
             header.addWidget(self.status, 1)
             copy_button = QPushButton("Bridge-Token kopieren")
             copy_button.clicked.connect(
@@ -129,6 +129,10 @@ def main():
             self.overview.setWordWrap(True)
             self.overview.setMinimumHeight(60)
             detail_layout.addWidget(self.overview)
+            self.overview.setStyleSheet(
+                "QLabel#taskOverview { padding: 12px; border: 1px solid "
+                "palette(mid); border-radius: 6px; background: "
+                "palette(alternate-base); font-size: 14px; font-weight: 600; }")
 
             detail_layout.addWidget(QLabel("Aufgaben dieses Chats"))
             self.task_list = QListWidget()
