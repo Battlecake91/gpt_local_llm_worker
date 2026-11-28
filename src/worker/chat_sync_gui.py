@@ -289,7 +289,9 @@ def main():
                     else 0 if desired else -1)
                 self.chats.blockSignals(False)
             elif self.chats.currentRow() < 0 and desired:
+                self.chats.blockSignals(True)
                 self.chats.setCurrentRow(0)
+                self.chats.blockSignals(False)
             for i, chat in enumerate(self.chats_data):
                 label = (("● LIVE  " if chat["online"] else "○ OFFLINE  ") +
                          chat["title"][:90])
@@ -347,11 +349,7 @@ def main():
                 self.message_list.blockSignals(True)
                 self.message_list.clear()
                 for m in self.messages_data:
-                    preview = " ".join(m["text"].split())[:115] or "(leere Nachricht)"
-                    role = "CHATGPT" if m["role"] == "assistant" else "DU"
-                    progress = "" if m["complete"] else " | wird geschrieben"
-                    self.message_list.addItem(
-                        f'#{m["ordinal"] + 1}  {role}{progress}\n{preview}')
+                    self.message_list.addItem("")
                     self.message_list.item(self.message_list.count() - 1).setData(
                         Qt.UserRole, (m["message_id"], m["sha256"]))
                 if not changed_chat and previous in keys:
@@ -361,7 +359,30 @@ def main():
                 self.message_list.setCurrentRow(target)
                 self.message_list.blockSignals(False)
             elif self.message_list.currentRow() < 0 and keys:
+                self.message_list.blockSignals(True)
                 self.message_list.setCurrentRow(len(keys) - 1)
+                self.message_list.blockSignals(False)
+            chat = next((c for c in self.chats_data
+                         if self.selected_chat_identity and
+                         (c["tab_id"], c["conversation_id"]) ==
+                         self.selected_chat_identity), None)
+            by_id = {task["task_id"]: task for task in self.all_chat_tasks}
+            for i, m in enumerate(self.messages_data):
+                preview = " ".join(m["text"].split())[:115] or "(leere Nachricht)"
+                role = "CHATGPT" if m["role"] == "assistant" else "DU"
+                if not m["complete"]:
+                    state = "Wird geschrieben"
+                elif m["role"] == "user":
+                    state = "Benutzernachricht"
+                else:
+                    task_id = identity(chat["conversation_id"], m) if chat else ""
+                    linked_task = by_id.get(task_id)
+                    state = (("Analyse: " + linked_task["status"])
+                             if linked_task else "Nicht analysiert")
+                label = f'#{m["ordinal"] + 1}  {role}  |  {state}\n{preview}'
+                item = self.message_list.item(i)
+                if item.text() != label:
+                    item.setText(label)
             selected = self.message_list.currentItem()
             self.selected_message_key = selected.data(Qt.UserRole) if selected else None
 
@@ -427,6 +448,9 @@ def main():
                     f'Klassifikation: {task["status"]} / {task["action"] or "-"}\n'
                     f'Begründung: {task["reason"] or "-"}')
                 step = state["next_step"]
+                if not latest and state["can_approve"]:
+                    step = ("Historische Antwort: die GitHub-Freigabe ist nur für "
+                            "die letzte unveränderte ChatGPT-Antwort möglich.")
             self.overview.setText(headline)
             self.analysis_explanation.setText(explanation)
             self.next_action.setText(step)
