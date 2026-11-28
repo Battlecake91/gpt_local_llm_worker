@@ -217,3 +217,17 @@ py -m worker.chat_sync_gui
 ```
 
 **Kontrollmerkmal:** Das Fenster muss sichtbar `Arbeitsübersicht 2.0` anzeigen. Sonst läuft noch eine ältere GUI oder ein anderer Checkout. Keine erneute Bridge-Kopplung erforderlich. Dokumentiert unter [WIP](docs/work-in-progress/focused-workflow-dashboard-20261128.md).
+
+## Prüfkette in der Arbeitsübersicht (Phase Herkunftsnachweis)
+
+Auf `feature/task-provenance-flow-20261128` zeigt die Windows-GUI zu jeder aktuell gewählten Aufgabe direkt im Hauptfenster: **(1)** ursächliche ChatGPT-Antwort samt Originalausschnitt, **(2)** Ollama-Modell und Klassifikationsentscheidung, **(3)** die tatsächliche Quelle des GitHub-Run-Links, **(4)** Freigabestatus der lesenden Abfrage, **(5)** das real beobachtete Ergebnis der GitHub-API. Fehlende Quellen werden ausdrücklich benannt. Ein späterer, nur historisch zugehöriger Workflow wird separat als solcher markiert. Keine automatische Autorisierung und keine SSH-Ausführung.
+
+```powershell
+git fetch origin
+git switch feature/task-provenance-flow-20261128
+git pull --ff-only
+git log -1 --oneline
+py -m worker.chat_sync_gui
+```
+
+Die Ansicht befindet sich im Fenster `Arbeitsübersicht 2.0` unter `WOHER KOMMT DIESER STATUS?`. Details: [WIP-Provenienz](docs/work-in-progress/task-provenance-flow-20261128.md).
