@@ -1,0 +1,106 @@
+"""Pure presentation state for the local task monitor.
+
+Classification DONE is *not* execution success. Only verified GitHub monitor
+state can report a completed workflow. No network operations in this module.
+"""
+from __future__ import annotations
+
+
+ACTION_LABELS = {
+    "WAIT_GITHUB_ACTIONS": "GitHub-Workflow",
+    "REVIEW_COMMAND": "Befehl zur Prüfung",
+    "USER_INPUT_REQUIRED": "Benutzereingabe",
+    "NO_ACTION": "Keine weitere Aktion",
+}
+
+
+def task_view(task: dict | None, link: dict | None) -> dict:
+    """Return the primary message and one clear action for the selected task."""
+    if task is None:
+        return {
+            "headline": "Noch keine Aufgabe erkannt",
+            "description": "Wähle einen Chat. Neue abgeschlossene Antworten werden automatisch analysiert.",
+            "workflow": "Kein GitHub-Run zugeordnet",
+            "next_step": "Auf eine neue Antwort warten oder die letzte Antwort neu analysieren.",
+            "button": "Kein Workflow zur Freigabe",
+            "can_approve": False,
+        }
+
+    status = task["status"]
+    action = task["action"]
+    title = task["title"] or ACTION_LABELS.get(action, "Antwort wird analysiert")
+    result = {
+        "headline": "",
+        "description": title,
+        "workflow": "Kein GitHub-Run erforderlich",
+        "next_step": "Keine Aktion erforderlich.",
+        "button": "Kein Workflow zur Freigabe",
+        "can_approve": False,
+    }
+
+    if status == "ERROR":
+        result["headline"] = "Analyse fehlgeschlagen"
+        result["next_step"] = "Fehlerdetails prüfen und über „Letzte Antwort neu analysieren“ erneut versuchen."
+        result["workflow"] = "GitHub-Status nicht ermittelt"
+        return result
+    if status in {"QUEUED", "ANALYZING"}:
+        result["headline"] = "Ollama analysiert die Antwort"
+        result["next_step"] = "Analyse läuft. Es wurde noch kein Workflow gestartet."
+        result["workflow"] = "GitHub-Status noch nicht ermittelt"
+        return result
+    if status == "STALE":
+        result["headline"] = "Aufgabe veraltet"
+        result["next_step"] = "Dieser Auftrag gehört nicht mehr zur aktuellen Chat-Antwort."
+        result["workflow"] = "Keine aktuelle Zuordnung"
+        return result
+    if action != "WAIT_GITHUB_ACTIONS":
+        result["headline"] = ACTION_LABELS.get(action, "Antwort analysiert")
+        if action == "USER_INPUT_REQUIRED":
+            result["next_step"] = "Die benötigte Eingabe oder Freigabe steht in der ChatGPT-Antwort."
+        elif action == "REVIEW_COMMAND":
+            result["next_step"] = "Befehl erkannt, aber SSH-Ausführung ist noch nicht implementiert."
+        return result
+
+    result["headline"] = "GitHub-Workflow erkannt"
+    if not link:
+        result["workflow"] = "Kein belegbarer GitHub-Run zugeordnet"
+        result["next_step"] = (
+            "Ollama hat keinen überprüfbaren Run-Link zugeordnet. "
+            "Die Analyse kann erneut gestartet werden."
+        )
+        return result
+
+    url = link["url"]
+    result["workflow"] = url
+    run = link.get("run")
+    approved = link.get("approved", False)
+
+    if run and run.get("status") == "completed":
+        conclusion = (run.get("conclusion") or "unbekannt").upper()
+        if conclusion == "SUCCESS":
+            result["headline"] = "GitHub-Workflow erfolgreich"
+        else:
+            result["headline"] = "GitHub-Workflow abgeschlossen: " + conclusion
+        result["workflow"] = url + "\nGitHub-Ergebnis: " + conclusion
+        result["next_step"] = "GitHub-Ergebnis liegt vor. Keine weitere Freigabe nötig."
+        result["button"] = "Bereits abgeschlossen: " + conclusion
+    elif approved:
+        if run and run.get("status") == "ERROR":
+            result["headline"] = "GitHub-Abfrage fehlgeschlagen"
+            result["next_step"] = (
+                "Überwachung bleibt aktiv. Fehlerdetails unter „Diagnose“ prüfen."
+            )
+            result["workflow"] = url + "\nAPI-Fehler: " + (run.get("error") or "unbekannt")
+        else:
+            state = (run.get("status") if run else "PENDING")
+            result["headline"] = "GitHub-Überwachung läuft"
+            result["workflow"] = url + "\nGitHub-Status: " + state
+            result["next_step"] = "Der Worker prüft den freigegebenen Run lesend."
+        result["button"] = "Überwachung bereits freigegeben"
+    else:
+        result["headline"] = "GitHub-Run wartet auf Freigabe"
+        result["next_step"] = "Prüfe den angezeigten Run und bestätige die Überwachung."
+        result["button"] = "Diesen GitHub-Run überwachen"
+        result["can_approve"] = True
+
+    return result
