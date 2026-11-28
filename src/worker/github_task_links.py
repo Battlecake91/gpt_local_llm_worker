@@ -9,7 +9,7 @@ import re
 import threading
 import time
 
-from worker.github_run_monitor import GitHubMonitorError, parse_run_url
+from worker.github_run_monitor import GitHubMonitorError, parse_run_url, extract_run_urls
 from worker.chat_tasks import identity
 
 
@@ -56,9 +56,20 @@ class TaskRunLinks:
                 or not messages[-1]["complete"]
                 or identity(chat["conversation_id"], messages[-1]) != task["task_id"]):
             return False
-        url, _ = find_run_url(messages[-1]["text"])
-        if not url:
-            return False
+        # The model may select a link from earlier assistant replies. Validate
+        # the exact string against captured assistant turns, never LLM prose.
+        candidates = {candidate for message in messages
+                      if message["role"] == "assistant"
+                      for candidate in extract_run_urls(message["text"])}
+        model_url = task.get("github_run_url")
+        if model_url is not None:
+            if model_url not in candidates:
+                return False
+            url = model_url
+        else:
+            url, _ = find_run_url(messages[-1]["text"])
+            if not url:
+                return False
         with self.lock, self.store.connect() as db:
             existing = db.execute("SELECT url FROM task_github_runs WHERE task_id=?",
                                   (task["task_id"],)).fetchone()
@@ -95,7 +106,11 @@ class TaskRunLinks:
         if (not messages or not messages[-1]["complete"]
                 or messages[-1]["role"] != "assistant"
                 or identity(link["conversation_id"], messages[-1]) != task_id
-                or messages[-1]["sha256"] != link["answer_sha256"]):
+                or messages[-1]["sha256"] != link["answer_sha256"]
+                or link["url"] not in {
+                    url for message in messages if message["role"] == "assistant"
+                    for url in extract_run_urls(message["text"])
+                }):
             raise GitHubMonitorError("origin_answer_changed")
         with self.lock, self.store.connect() as db:
             task = db.execute("SELECT status,action FROM chat_tasks WHERE task_id=?",
