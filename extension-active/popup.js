@@ -11,10 +11,21 @@ function selected() {
 function updateSelection() {
   const tab=selected();
   el("toggle").disabled=!tab || (!workerOnline && !tab.enabled);
+  el("sync-now").disabled=!tab?.enabled || !workerOnline;
   el("toggle").textContent=tab?.enabled?"Deaktivieren":"Aktivieren";
   el("detail").textContent=tab
     ? "Chat "+tab.conversation_id.slice(0,12)+"… | Tab "+tab.tab_id
     : "Bitte einen offenen ChatGPT-Tab auswählen";
+  const sync=tab?.sync;
+  el("sync-status").textContent=!tab?.enabled ? "Überwachung nicht aktiv" :
+    !sync ? "Aktiviert, aber noch keine bestätigte Synchronisierung" :
+    sync.status==="synced" ?
+      "Synchronisiert: "+sync.messageCount+" Nachrichten | "+sync.at :
+    sync.status==="content_script_not_loaded" ?
+      "Content-Script fehlt in diesem Tab. ChatGPT-Tab einmal neu laden, dann 'Jetzt synchronisieren'." :
+    sync.status==="transfer_error" ?
+      "Übertragung fehlgeschlagen: "+(sync.error||"unbekannt") :
+    "Synchronisierung: "+sync.status+(sync.error?" | "+sync.error:"");
 }
 async function refresh() {
   try {
@@ -70,6 +81,16 @@ el("save").addEventListener("click",async()=>{
     await refresh();
   } catch(e) {el("status").textContent=String(e.message||e);}
 });
+el("sync-now").addEventListener("click",async()=>{
+  try {
+    const tab=selected();
+    if(!tab)throw Error("Bitte Chat auswählen");
+    const result=await send({type:"ACTIVE_SYNC_NOW",
+      tab_id:tab.tab_id,conversation_id:tab.conversation_id});
+    await refresh();
+    el("status").textContent="Synchronisierung: "+(result.sync?.status||"unbekannt");
+  }catch(e){el("status").textContent=String(e.message||e);}
+});
 el("toggle").addEventListener("click",async()=>{
   try {
     const tab=selected();
@@ -77,7 +98,9 @@ el("toggle").addEventListener("click",async()=>{
     const result=await send({type:"ACTIVE_TOGGLE",
       tab_id:tab.tab_id,conversation_id:tab.conversation_id});
     await refresh();
-    el("status").textContent=result.active?"Chatüberwachung aktiviert":"Chatüberwachung beendet";
+    el("status").textContent=result.active
+      ? "Chatüberwachung aktiviert | "+(result.sync?.status||"warte auf Snapshot")
+      : "Chatüberwachung beendet";
   } catch(e) {el("status").textContent=String(e.message||e);}
 });
 void refresh();
