@@ -12,7 +12,7 @@ from pathlib import Path
 import httpx
 
 from worker.ollama_analysis import ProfileStore
-from worker.github_run_monitor import extract_run_urls
+from worker.github_run_monitor import extract_run_urls, parse_run_url, GitHubMonitorError
 
 ACTIONS = frozenset({
     "NO_ACTION", "USER_INPUT_REQUIRED", "WAIT_GITHUB_ACTIONS", "REVIEW_COMMAND"
@@ -60,6 +60,29 @@ def assemble_context(messages: list[dict]) -> tuple[list[dict], bool]:
         truncated = True
     selected.reverse()
     return selected, truncated
+
+
+def normalize_model_run_url(value: object, candidates: list[str]) -> str | None:
+    """Accept plain or Markdown-wrapped *existing* run URLs, never invented ones.
+
+    LLM formatting is untrusted. Source membership is mandatory even if the
+    Markdown text is syntactically valid; unverified selections return None.
+    """
+    if not isinstance(value, str):
+        return None
+    raw = value.strip()
+    if raw.startswith("[") and raw.endswith(")"):
+        import re
+        match = re.fullmatch(r"\\[[^\\]\\n]*\\]\\((https://[^\\s()]+)\\)", raw)
+        if match:
+            raw = match.group(1)
+    elif len(raw) >= 2 and raw[0] == raw[-1] == "`":
+        raw = raw[1:-1]
+    try:
+        canonical = parse_run_url(raw).url
+    except GitHubMonitorError:
+        return None
+    return canonical if canonical in candidates else None
 
 
 class ChatTaskClassifier:
@@ -189,16 +212,12 @@ class ChatTaskClassifier:
             raise ClassificationError("invalid_reason")
         if any(ord(ch) < 32 for ch in title + reason):
             raise ClassificationError("invalid_control_character")
-        url = data["github_run_url"]
-        if url is not None and (not isinstance(url, str) or
-                action != "WAIT_GITHUB_ACTIONS" or url not in candidates):
-            # Ollama selected an unsupported URL, or supplied a link for an
-            # unrelated action. Preserve its valid classification, but never
-            # promote the unsupported URL to a task or a GitHub request.
-            url = None
-            if action == "WAIT_GITHUB_ACTIONS":
-                note = "GitHub-Run-URL vom Modell nicht belegt; Vorschlag verworfen."
-                reason = (reason.strip()[:max(0, 400 - len(note) - 1)] +
-                          " " + note).strip()
+        proposed = data["github_run_url"]
+        url = normalize_model_run_url(proposed, candidates) if action == "WAIT_GITHUB_ACTIONS" else None
+        if proposed is not None and url is None and action == "WAIT_GITHUB_ACTIONS":
+            # Preserve task classification even when the candidate is unverifiable.
+            note = "GitHub-Run-URL vom Modell nicht belegt; Vorschlag verworfen."
+            reason = (reason.strip()[:max(0, 400 - len(note) - 1)] +
+                      " " + note).strip()
         return TaskDecision(action, title.strip(), reason.strip(),
                             profile["model"], truncated, url)
