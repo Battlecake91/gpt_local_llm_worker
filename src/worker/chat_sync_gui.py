@@ -135,7 +135,7 @@ def main():
 
         def refresh(self):
             tasks.tick()
-            self.chats_data = store.list()
+            self.chats_data = sorted(store.list(), key=lambda chat: chat["tab_id"])
             desired_chat_ids = [row["tab_id"] for row in self.chats_data]
             current_chat_ids = [
                 self.chats.item(i).data(Qt.UserRole)
@@ -163,7 +163,7 @@ def main():
             for index, chat in enumerate(self.chats_data):
                 state = "● LIVE" if chat["online"] else "○ Offline"
                 suffix = " | generiert" if chat["generating"] else ""
-                label = f'{state}{suffix} | Tab {chat["tab_id"]}\\n{chat["title"][:85]}'
+                label = f'{state}{suffix} | Tab {chat["tab_id"]}\n{chat["title"][:85]}'
                 item = self.chats.item(index)
                 if item.text() != label:
                     item.setText(label)
@@ -196,7 +196,7 @@ def main():
             for index, task in enumerate(self.tasks_data):
                 label = task["title"] or task["action"] or "Analyse läuft"
                 display = (
-                    f'{task["status"]}: {label[:100]}\\n'
+                    f'{task["status"]}: {label[:100]}\n'
                     f'{task["conversation_id"][:18]} | '
                     f'{task["model"] or "LLM ausstehend"}')
                 item = self.task_list.item(index)
