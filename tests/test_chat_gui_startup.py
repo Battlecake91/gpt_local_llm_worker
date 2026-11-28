@@ -25,7 +25,7 @@ def test_gui_chat_message_analysis_navigation(tmp_path):
             win = windows[0]
             self.processEvents()
             win.refresh()
-            if win.chats.count() != 1 or win.message_list.count() != 4:
+            if win.chats.count() != 2 or win.message_list.count() != 4:
                 raise RuntimeError("chat_or_message_list_missing")
             if win.message_list.currentRow() != 3:
                 raise RuntimeError("latest_message_not_selected_by_default")
@@ -61,6 +61,20 @@ def test_gui_chat_message_analysis_navigation(tmp_path):
             if win.message_list.currentRow() != 1:
                 raise RuntimeError("refresh_destroyed_message_selection")
 
+            # Switching chats must change the message set and clear any
+            # link/action from the old conversation.
+            win.chats.setCurrentRow(1)
+            self.processEvents()
+            if win.message_list.count() != 2:
+                raise RuntimeError("switch_chat_did_not_change_message_set")
+            if win.selected_task is not None or win.approve_run.isVisible():
+                raise RuntimeError("cross_chat_task_leak")
+            if "Andere Unterhaltung" not in win.message_reference.text():
+                raise RuntimeError("wrong_chat_selected")
+            win.chats.setCurrentRow(0)
+            self.processEvents()
+            if win.message_list.count() != 4:
+                raise RuntimeError("return_to_original_chat_failed")
             win.message_list.setCurrentRow(3)
             self.processEvents()
             if not win.analyze_button.isVisible():
@@ -96,6 +110,16 @@ def test_gui_chat_message_analysis_navigation(tmp_path):
             {"role": "assistant", "message_id": "assistant-1", "complete": True,
              "text": "Der Workflow läuft: https://github.com/"
                      "Battlecake91/gpt_local_llm_worker/actions/runs/46179364959"},
+        ],
+    }))
+    store.put(ChatSnapshot.model_validate({
+        "tab_id": 43, "conversation_id": "other-chat",
+        "title": "Andere Unterhaltung", "generating": False,
+        "messages": [
+            {"role": "user", "message_id": "other-u", "complete": True,
+             "text": "Hallo, anderer Chat"},
+            {"role": "assistant", "message_id": "other-a", "complete": True,
+             "text": "Hier gibt es keinen GitHub-Run"},
         ],
     }))
     ledger = TaskLedger(store)
