@@ -19,7 +19,7 @@ from worker.chat_gui_pairing import (
 )
 from worker.chat_task_classifier import ChatTaskClassifier
 from worker.chat_tasks import ChatTaskEngine, ACTIONS_REQUIRING_USER, identity
-from worker.github_run_monitor import GitHubMonitorError, GitHubRunMonitor, extract_run_urls
+from worker.github_run_monitor import GitHubMonitorError, GitHubRunMonitor, extract_run_urls, parse_run_url
 from worker.github_task_links import TaskRunLinks
 from worker.task_dashboard import task_view
 
@@ -40,8 +40,8 @@ def main():
     args = parser.parse_args()
 
     try:
-        from PySide6.QtCore import Qt, QTimer
-        from PySide6.QtGui import QFont
+        from PySide6.QtCore import Qt, QTimer, QUrl
+        from PySide6.QtGui import QDesktopServices, QFont
         from PySide6.QtWidgets import (
             QApplication, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
             QListWidget, QMainWindow, QPushButton, QScrollArea, QSplitter,
@@ -168,6 +168,10 @@ def main():
             self.approve_run.setEnabled(False)
             self.approve_run.clicked.connect(self.approve_selected_run)
             detail_layout.addWidget(self.approve_run)
+            self.open_run_button = QPushButton("Run auf GitHub öffnen")
+            self.open_run_button.clicked.connect(self.open_selected_run)
+            self.open_run_button.setVisible(False)
+            detail_layout.addWidget(self.open_run_button)
 
             self.technical_group = QGroupBox("Diagnose: Ollama, Chat-Sync und Fehlermeldungen")
             self.technical_group.setCheckable(True)
@@ -439,6 +443,8 @@ def main():
                 self.proposed_run.setText(empty["workflow"])
                 self.approve_run.setEnabled(False)
                 self.approve_run.setText(empty["button"])
+                self.approve_run.setVisible(False)
+                self.open_run_button.setVisible(False)
                 return
             row = self.tasks_data[index]
             link = run_links.status(row["task_id"])
@@ -448,6 +454,8 @@ def main():
             self.proposed_run.setText(state["workflow"])
             self.approve_run.setText(state["button"])
             self.approve_run.setEnabled(state["can_approve"])
+            self.approve_run.setVisible(state["can_approve"])
+            self.open_run_button.setVisible(bool(state["url"]))
             detail = (
                 "Status: " + row["status"] +
                 "\nAktion: " + (row["action"] or "-") +
@@ -511,6 +519,19 @@ def main():
                             run["name"] or run["url"],
                             QSystemTrayIcon.Information, 8000)
                         github_monitor.mark_notified(run["url"])
+
+        def open_selected_run(self):
+            current = self.task_list.currentRow()
+            if not 0 <= current < len(self.tasks_data):
+                return
+            link = run_links.get(self.tasks_data[current]["task_id"])
+            if link is None:
+                return
+            try:
+                canonical = parse_run_url(link["url"]).url
+            except GitHubMonitorError:
+                return
+            QDesktopServices.openUrl(QUrl(canonical))
 
         def approve_selected_run(self):
             selected = self.task_list.currentRow()
