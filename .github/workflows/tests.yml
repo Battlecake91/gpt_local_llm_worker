@@ -17,7 +17,9 @@ jobs:
         with:
           node-version: '22'
       - name: Python dependencies
-        run: python -m pip install -e '.[test]'
+        run: python -m pip install -e '.[test,gui]'
+      - name: Qt offscreen configuration
+        run: echo "QT_QPA_PLATFORM=offscreen" >> "$GITHUB_ENV"
       - name: Python module syntax
         run: python -m compileall -q src/worker
       - name: Python tests
