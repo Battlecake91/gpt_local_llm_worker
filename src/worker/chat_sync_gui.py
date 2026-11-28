@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import argparse
 import os
-import secrets
 import sys
 import threading
 from pathlib import Path
@@ -14,13 +13,21 @@ from pathlib import Path
 import uvicorn
 
 from worker.chat_sync import ChatStore, create_app
+from worker.chat_gui_pairing import (
+    PairingConfigError, default_config_dir, load_pairing,
+)
 from worker.chat_task_classifier import ChatTaskClassifier
 from worker.chat_tasks import ChatTaskEngine, ACTIONS_REQUIRING_USER
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--extension-id", required=True)
+    parser.add_argument("--extension-id", default=None,
+                        help="Only needed on first launch or when the extension changes")
+    parser.add_argument("--reset-bridge-token", action="store_true",
+                        help="Explicitly rotate stored development token")
+    parser.add_argument("--bridge-config", type=Path,
+                        default=default_config_dir() / "bridge-credentials.json")
     parser.add_argument("--port", type=int, default=8766)
     parser.add_argument("--db", type=Path, default=Path(os.environ.get(
         "LOCALAPPDATA", str(Path.home()))) / "gpt-local-llm-worker" / "active-chats.sqlite3")
@@ -33,14 +40,19 @@ def main():
         from PySide6.QtGui import QFont
         from PySide6.QtWidgets import (
             QApplication, QHBoxLayout, QLabel, QListWidget, QMainWindow,
-            QMessageBox, QPushButton, QSplitter, QStyle, QSystemTrayIcon,
+            QPushButton, QSplitter, QStyle, QSystemTrayIcon,
             QTextEdit, QVBoxLayout, QWidget,
         )
     except ImportError:
         print("PySide6 fehlt: py -m pip install -e '.[gui]'", file=sys.stderr)
         return 2
 
-    token = secrets.token_hex(32)
+    try:
+        args.extension_id, token = load_pairing(
+            args.bridge_config, args.extension_id,
+            reset_token=args.reset_bridge_token)
+    except (PairingConfigError, OSError) as exc:
+        parser.error("Bridge-Konfiguration: " + str(exc))
     store = ChatStore(args.db)
     classifier = ChatTaskClassifier(args.ollama_profiles)
     tasks = ChatTaskEngine(store, classifier)
@@ -304,9 +316,6 @@ def main():
     app = QApplication(sys.argv[:1])
     window = Window()
     window.show()
-    if not server.started:
-        QMessageBox.information(
-            window, "Bridge", "Lokaler Server startet auf Port " + str(args.port) + ".")
     return app.exec()
 
 
