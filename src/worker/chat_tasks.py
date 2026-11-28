@@ -39,8 +39,13 @@ class TaskLedger:
                 model TEXT NOT NULL DEFAULT '',
                 truncated INTEGER NOT NULL DEFAULT 0,
                 updated_at REAL NOT NULL,
-                notified INTEGER NOT NULL DEFAULT 0
+                notified INTEGER NOT NULL DEFAULT 0,
+                github_run_url TEXT
             )""")
+            columns = {column[1] for column in db.execute(
+                "PRAGMA table_info(chat_tasks)")}
+            if "github_run_url" not in columns:
+                db.execute("ALTER TABLE chat_tasks ADD COLUMN github_run_url TEXT")
             # A GUI restart must not leave ANALYZING as a permanent ghost.
             db.execute("""UPDATE chat_tasks SET status='ERROR',
                 reason='analysis_interrupted', updated_at=?
@@ -72,7 +77,8 @@ class TaskLedger:
             if exists[0] in ("QUEUED", "ANALYZING"):
                 return False
             db.execute("""UPDATE chat_tasks SET status='QUEUED', action='',
-                title='', reason='', model='', truncated=0, updated_at=?,
+                title='', reason='', model='', truncated=0, github_run_url=NULL,
+                updated_at=?,
                 notified=0 WHERE task_id=?""", (time.time(), task_id))
         return True
 
@@ -80,24 +86,27 @@ class TaskLedger:
                error: str = ""):
         with self.lock, self.store.connect() as db:
             db.execute("""UPDATE chat_tasks SET status=?, action=?, title=?,
-                reason=?, model=?, truncated=?, updated_at=? WHERE task_id=?""",
+                reason=?, model=?, truncated=?, github_run_url=?,
+                updated_at=? WHERE task_id=?""",
                 (status, decision.action if decision else "",
                  decision.title if decision else "",
                  (decision.reason if decision else error)[:400],
                  decision.model if decision else "",
                  int(decision.context_truncated) if decision else 0,
+                 decision.github_run_url if decision else None,
                  time.time(), task_id))
 
     def list(self, active_conversations: set[str] | None = None):
         with self.lock, self.store.connect() as db:
             rows = db.execute("""SELECT task_id,tab_id,conversation_id,
-                status,action,title,reason,model,truncated,updated_at,notified
-                FROM chat_tasks ORDER BY rowid DESC LIMIT 300""").fetchall()
+                status,action,title,reason,model,truncated,updated_at,notified,
+                github_run_url FROM chat_tasks ORDER BY rowid DESC LIMIT 300""").fetchall()
         result = [{
             "task_id": r[0], "tab_id": r[1], "conversation_id": r[2],
             "status": r[3], "action": r[4], "title": r[5],
             "reason": r[6], "model": r[7], "context_truncated": bool(r[8]),
-            "updated_at": r[9], "notified": bool(r[10])
+            "updated_at": r[9], "notified": bool(r[10]),
+            "github_run_url": r[11]
         } for r in rows]
         if active_conversations is not None:
             result = [r for r in result if r["conversation_id"] in active_conversations]
