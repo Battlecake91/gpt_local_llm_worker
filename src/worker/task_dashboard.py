@@ -24,6 +24,7 @@ def task_view(task: dict | None, link: dict | None) -> dict:
             "next_step": "Auf eine neue Antwort warten oder die letzte Antwort neu analysieren.",
             "button": "Kein Workflow zur Freigabe",
             "can_approve": False,
+            "url": None,
         }
 
     status = task["status"]
@@ -36,6 +37,7 @@ def task_view(task: dict | None, link: dict | None) -> dict:
         "next_step": "Keine Aktion erforderlich.",
         "button": "Kein Workflow zur Freigabe",
         "can_approve": False,
+            "url": None,
     }
 
     if status == "ERROR":
@@ -71,6 +73,7 @@ def task_view(task: dict | None, link: dict | None) -> dict:
         return result
 
     url = link["url"]
+    result["url"] = url
     result["workflow"] = url
     run = link.get("run")
     approved = link.get("approved", False)
