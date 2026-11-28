@@ -231,3 +231,20 @@ py -m worker.chat_sync_gui
 ```
 
 Die Ansicht befindet sich im Fenster `Arbeitsübersicht 2.0` unter `WOHER KOMMT DIESER STATUS?`. Details: [WIP-Provenienz](docs/work-in-progress/task-provenance-flow-20261128.md).
+
+## GUI 3.0: Chat → Nachrichten → Analyse / Aktionen
+
+Die Windows-GUI im Branch `feature/chat-message-actions-gui-20261129` entspricht einer direkten, dreigeteilten Navigation. **Links** den Brave-Chat wählen. **In der Mitte** alle synchronisierten Benutzer- und ChatGPT-Nachrichten (mit Rollentyp, Auszug und Analysestatus) einzeln auswählen; darunter steht der vollständige Text genau dieser Nachricht. **Rechts** ausschließlich die zur ausgewählten Nachricht gespeicherte Ollama-Entscheidung, mögliche nächste Aktion und gegebenenfalls der verknüpfte GitHub-Run mit Freigabemöglichkeit und tatsächlichem Status.
+
+Die Zuordnung erfolgt mit unveränderter Task-ID aus `conversation_id`, `message_id` und dem Text-Hash. Historische Antworten sind sichtbar und zeigen vorhandene Analyseergebnisse, werden aber nicht ungefragt neu analysiert. Manuelle Klassifikation und neue GitHub-Run-Freigaben gelten weiterhin **nur für die aktuelle abgeschlossene ChatGPT-Antwort**. Das erneute Auswählen einer anderen Nachricht oder eines anderen Chats darf keine fremde Aktion anzeigen.
+
+Starten mit vorhandener Bridge-Konfiguration:
+
+```powershell
+git fetch origin
+git switch feature/chat-message-actions-gui-20261129
+git pull --ff-only
+py -m worker.chat_sync_gui
+```
+
+Im Fenstertitel steht zur eindeutigen Kontrolle **Chat → Nachrichten → Aktionen 3.0**. Die bisherige GitHub-Überwachung läuft weiter; keine SSH-Ausführung und kein automatisches Browser-Senden. Siehe [WIP-Dokumentation](docs/work-in-progress/chat-message-actions-gui-20261129.md).
