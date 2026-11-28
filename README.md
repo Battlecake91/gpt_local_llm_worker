@@ -167,3 +167,20 @@ py -m worker.chat_sync_gui
 ```
 
 Siehe [Phase-4-WIP](docs/work-in-progress/github-task-linking-20261128.md).
+
+## Ollama wählt GitHub-Workflow-Run aus dem Chatverlauf
+
+Auf `feature/ollama-github-run-selection-20261128` liefert die Ollama-Aufgabenklassifikation neben `WAIT_GITHUB_ACTIONS` zusätzlich ein strukturiertes Feld `github_run_url`. Der Worker ermittelt dafür ausschließlich tatsächlich in den synchronisierten **Assistentenantworten** vorkommende GitHub-Run-Links und übermittelt diese als erlaubte Kandidaten an Ollama. Qwen darf auch einen früheren Run auswählen, auf den sich die **letzte** Antwort bezieht. Bei Unklarheit wird kein Link ausgewählt. Der Server prüft das Modellresultat nochmals und speichert die URL zur zugehörigen Task-ID in SQLite.
+
+Eine erkannte URL wird weiterhin als Vorschlag in der PySide6-GUI angezeigt. **Nur ein ausdrücklicher Klick auf „Vorgeschlagenen Run überwachen“** startet die lesende GitHub-Abfrage. Keine automatische Freigabe, kein SSH und keine ChatGPT-Rückmeldung. Als Fallback wird eine eindeutige exakte Run-URL in der letzten Antwort weiterhin erkannt.
+
+Zum Start mit bestehender gespeicherter Bridge-Konfiguration:
+
+```powershell
+git fetch origin
+git switch feature/ollama-github-run-selection-20261128
+git pull --ff-only
+py -m worker.chat_sync_gui
+```
+
+Der vorhandene Ollama-Profilpfad und das persistente Entwicklungstoken bleiben bestehen. Siehe [WIP-Dokumentation](docs/work-in-progress/ollama-github-run-selection-20261128.md).
