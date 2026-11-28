@@ -17,7 +17,7 @@ ACTIONS = frozenset({
     "NO_ACTION", "USER_INPUT_REQUIRED", "WAIT_GITHUB_ACTIONS", "REVIEW_COMMAND"
 })
 MAX_CONTEXT = 90000
-MAX_LAST_ANSWER = 25000
+MAX_LAST_ANSWER = MAX_CONTEXT
 
 
 class ClassificationError(ValueError):
@@ -130,7 +130,7 @@ class ChatTaskClassifier:
         if not isinstance(data, dict) or set(data) != {"action", "title", "reason"}:
             raise ClassificationError("invalid_decision_schema")
         action, title, reason = data["action"], data["title"], data["reason"]
-        if action not in ACTIONS or not isinstance(title, str) or not 1 <= len(title.strip()) <= 100:
+        if not isinstance(action, str) or action not in ACTIONS or not isinstance(title, str) or not 1 <= len(title.strip()) <= 100:
             raise ClassificationError("invalid_action_or_title")
         if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 400:
             raise ClassificationError("invalid_reason")
