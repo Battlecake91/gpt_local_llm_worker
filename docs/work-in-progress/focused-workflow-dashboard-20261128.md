@@ -41,3 +41,10 @@ py -m worker.chat_sync_gui
 - Bestehende ältere Ollama-Klassifikationen werden nicht automatisch erneut ausgeführt; die unveränderte Historie bleibt einsehbar.
 - Der Worker übermittelt GitHub-Ergebnisse weiterhin nicht automatisch in den ursprünglichen ChatGPT-Chat. Das ist getrennte zukünftige Arbeit.
 - Keine Behauptung über interaktive Windows-Anmutung allein aus Headless-Qt-Tests, kein Merge nach `main`.
+
+## Weiterführung des GitHub-Workflows bei neuen Chatnachrichten
+- In der Arbeitsübersicht gehört ein `WAIT_GITHUB_ACTIONS`-Run zur konkreten Ollama-Task-ID, nicht zu jeder späteren Antwort desselben Chats.
+- Damit der Nutzer einen erfolgreichen Run nach der nächsten Nachricht nicht verliert, wird der **zuletzt explizit freigegebene** Run derselben Konversations-ID separat als „Zuletzt überwachter GitHub-Run“ angezeigt, sofern die aktuelle Aufgabe keinen eigenen Run hat.
+- Abfrage liest nur die persistierte `task_github_runs`-Zuordnung und den bestehenden Monitorstatus. Keine neue GitHub-Netzabfrage und keine selbstständige Freigabe.
+- Kein Aufblasen der Hauptansicht um die gesamte alte Aufgabenliste; nur ein historischer, belegter Run.
+- Regression prüft: Fremde Konversations-ID darf diesen Run nicht übernehmen.
