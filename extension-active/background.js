@@ -89,8 +89,22 @@ async function reconcileTab(tabId, conversationId) {
   try {
     result=await chrome.tabs.sendMessage(tabId,{type:"ACTIVE_REQUEST_SNAPSHOT"});
   } catch(e) {
-    setSync(tabId,"content_script_not_loaded",String(e.message||e).slice(0,150));
-    return syncState.get(tabId);
+    // A ChatGPT tab opened before the extension was installed/reloaded has no
+    // content receiver. Bootstrap only this explicitly enabled and validated tab.
+    try {
+      const current=await enabled();
+      const stillOpen=await chrome.tabs.get(tabId);
+      if (current[tabId]!==conversationId ||
+          parseChat(stillOpen?.url||"")!==conversationId)
+        throw Error("tab_closed_or_changed");
+      await chrome.scripting.executeScript({target:{tabId},
+        files:["extractor.js","bridge.js"]});
+      result=await chrome.tabs.sendMessage(tabId,{type:"ACTIVE_REQUEST_SNAPSHOT"});
+    } catch(recoveryError) {
+      setSync(tabId,"content_script_not_loaded",
+        String(recoveryError.message||recoveryError).slice(0,150));
+      return syncState.get(tabId);
+    }
   }
   if (!result?.snapshot) {
     setSync(tabId,"no_snapshot","Die Erweiterung empfängt noch keine Nachricht aus diesem Tab");
