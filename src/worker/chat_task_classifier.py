@@ -12,6 +12,7 @@ from pathlib import Path
 import httpx
 
 from worker.ollama_analysis import ProfileStore
+from worker.github_run_monitor import extract_run_urls
 
 ACTIONS = frozenset({
     "NO_ACTION", "USER_INPUT_REQUIRED", "WAIT_GITHUB_ACTIONS", "REVIEW_COMMAND"
@@ -31,6 +32,7 @@ class TaskDecision:
     reason: str
     model: str
     context_truncated: bool
+    github_run_url: str | None = None
 
 
 def assemble_context(messages: list[dict]) -> tuple[list[dict], bool]:
@@ -67,6 +69,8 @@ class ChatTaskClassifier:
 
     def classify(self, messages: list[dict]) -> TaskDecision:
         context, truncated = assemble_context(messages)
+        candidates = sorted({url for turn in context if turn['role'] == 'assistant'
+                             for url in extract_run_urls(turn['text'])})[:32]
         profile, _ = self.profiles.load()
         auth_env = profile["auth_env"]
         token = os.environ.get(auth_env) if auth_env else None
@@ -92,6 +96,16 @@ class ChatTaskClassifier:
             "Return WAIT_GITHUB_ACTIONS only when the actual next "
             "step is to await/check an identifiable GitHub Actions workflow run; "
             "do not guess a run ID or invent a workflow. "
+            "For WAIT_GITHUB_ACTIONS choose github_run_url from the provided "
+            "candidate_run_urls ONLY when it clearly matches the workflow "
+            "that the FINAL assistant reply wants to monitor. You may use "
+            "an earlier assistant turn's URL when the final reply refers back "
+            "unambiguously to that workflow. If multiple runs exist and the "
+            "correct one cannot be resolved confidently, return null. Never "
+            "select a run unrelated to the final instruction or choose from "
+            "URLs appearing only in user messages. All selected URLs are "
+            "suggestions, not authorization for network requests. For any "
+            "action other than WAIT_GITHUB_ACTIONS set github_run_url=null. "
             "Return REVIEW_COMMAND when the final reply provides a concrete "
             "runnable command as a practical answer to the user's request for "
             "a command, even if the reply never explicitly says 'execute it'. "
@@ -116,15 +130,22 @@ class ChatTaskClassifier:
             "Choose exactly one action, preferring NO_ACTION if uncertain. "
             "Write a concise informative German task title (max 100 chars) and "
             "a short German reason (max 400 chars). "
-            "Return exactly JSON keys action, title, reason. No other keys."
+            "Return exactly JSON keys action, title, reason, github_run_url. "
+            "No other keys."
         )
         schema = {
             "type": "object", "additionalProperties": False,
-            "required": ["action", "title", "reason"],
+            "required": ["action", "title", "reason", "github_run_url"],
             "properties": {
                 "action": {"type": "string", "enum": sorted(ACTIONS)},
                 "title": {"type": "string", "maxLength": 100},
                 "reason": {"type": "string", "maxLength": 400},
+                "github_run_url": {
+                    "anyOf": [
+                        {"type": "string", "enum": candidates} if candidates else {"type": "null"},
+                        {"type": "null"},
+                    ] if candidates else [{"type": "null"}],
+                },
             },
         }
         payload = {
@@ -135,6 +156,7 @@ class ChatTaskClassifier:
                 {"role": "user", "content": json.dumps({
                     "conversation": context,
                     "context_truncated": truncated,
+                    "candidate_run_urls": candidates,
                     "classify": "final_assistant_only",
                 }, ensure_ascii=False)},
             ],
@@ -153,7 +175,7 @@ class ChatTaskClassifier:
             data = json.loads(response.json()["message"]["content"])
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
             raise ClassificationError("ollama_unavailable_or_invalid_response") from exc
-        if not isinstance(data, dict) or set(data) != {"action", "title", "reason"}:
+        if not isinstance(data, dict) or set(data) != {"action", "title", "reason", "github_run_url"}:
             raise ClassificationError("invalid_decision_schema")
         action, title, reason = data["action"], data["title"], data["reason"]
         if not isinstance(action, str) or action not in ACTIONS or not isinstance(title, str) or not 1 <= len(title.strip()) <= 100:
@@ -162,4 +184,9 @@ class ChatTaskClassifier:
             raise ClassificationError("invalid_reason")
         if any(ord(ch) < 32 for ch in title + reason):
             raise ClassificationError("invalid_control_character")
-        return TaskDecision(action, title.strip(), reason.strip(), profile["model"], truncated)
+        url = data["github_run_url"]
+        if url is not None and (not isinstance(url, str) or
+                action != "WAIT_GITHUB_ACTIONS" or url not in candidates):
+            raise ClassificationError("unverified_github_run_url")
+        return TaskDecision(action, title.strip(), reason.strip(),
+                            profile["model"], truncated, url)
