@@ -201,3 +201,19 @@ py -m worker.chat_sync_gui
 ```
 
 Pairing-Datei, Extension-ID und Entwicklungstoken bleiben unverändert. Weitere Details: [WIP](docs/work-in-progress/clear-task-workflow-gui-20261128.md).
+
+## Arbeitsübersicht 2.0 (fokussierter Windows-GUI-Test)
+
+Der Branch `feature/focused-workflow-dashboard-20261128` macht den Status des aktuellen Chats verständlich: **aktueller Arbeitsvorgang → nächster Schritt → tatsächlicher GitHub-Status**. Der interne Klassifikationsstatus `DONE` ist nicht mit dem Abschluss des GitHub-Workflows gleichzusetzen. Erfolg und Fehlschlag werden nur aus einer bereits freigegebenen und wirklich abgefragten GitHub-Run-Überwachung angezeigt.
+
+Ein zugeordneter GitHub-Run lässt sich mit `Run auf GitHub öffnen` prüfen. **Diesen GitHub-Run überwachen** erscheint nur, wenn die ausdrückliche Freigabe noch erforderlich ist. Historische Aufgaben, Chatvolltext, Diagnosen und zusätzliche manuelle GitHub-Überwachung bleiben zugänglich, sind aber eingeklappt. Die Eingabe von SSH-Befehlen oder automatische Rückmeldungen an ChatGPT sind nicht implementiert.
+
+```powershell
+git fetch origin
+git switch feature/focused-workflow-dashboard-20261128
+git pull --ff-only
+git log -1 --oneline
+py -m worker.chat_sync_gui
+```
+
+**Kontrollmerkmal:** Das Fenster muss sichtbar `Arbeitsübersicht 2.0` anzeigen. Sonst läuft noch eine ältere GUI oder ein anderer Checkout. Keine erneute Bridge-Kopplung erforderlich. Dokumentiert unter [WIP](docs/work-in-progress/focused-workflow-dashboard-20261128.md).
