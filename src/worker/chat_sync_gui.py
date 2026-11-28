@@ -306,10 +306,13 @@ def main():
             elif self.task_list.currentRow() < 0 and self.task_list.count():
                 self.task_list.setCurrentRow(0)
             for index, task in enumerate(self.tasks_data):
-                label = task["title"] or task["action"] or "Analyse läuft"
-                display = (
-                    f'{task["status"]}  |  {label[:100]}\n'
-                    f'{task["action"] or "Noch keine Entscheidung"}')
+                label = task["title"] or "Analyse läuft"
+                state = {
+                    "QUEUED": "Vorgemerkt", "ANALYZING": "Analysiert gerade",
+                    "DONE": "Analysiert", "ERROR": "Fehler",
+                    "STALE": "Veraltet"
+                }.get(task["status"], task["status"])
+                display = f'{state}  |  {label[:100]}'
                 item = self.task_list.item(index)
                 if item.text() != display:
                     item.setText(display)
@@ -393,13 +396,32 @@ def main():
                 self.approve_run.setEnabled(False)
                 return
             row = self.tasks_data[index]
-            current = ("● " + row["status"] + "  |  " +
-                       (row["action"] or "Auswertung läuft"))
-            self.overview.setText(
-                current + "\n" +
-                (row["title"] or "Ollama analysiert die Antwort.") +
-                ("\n" + row["reason"] if row["status"] == "ERROR" else ""))
             link = run_links.status(row["task_id"])
+            action_title = {
+                "WAIT_GITHUB_ACTIONS": "GitHub-Workflow",
+                "REVIEW_COMMAND": "Befehl zur Prüfung",
+                "USER_INPUT_REQUIRED": "Benutzereingabe erforderlich",
+                "NO_ACTION": "Keine Folgeaktion"
+            }.get(row["action"], "Ollama analysiert")
+            if row["status"] == "ERROR":
+                primary = "Analyse fehlgeschlagen"
+            elif row["status"] in ("QUEUED", "ANALYZING"):
+                primary = "Analyse läuft"
+            elif link and link["run"] and link["run"]["status"] == "completed":
+                primary = ("Workflow erfolgreich abgeschlossen"
+                           if link["run"]["conclusion"] == "success" else
+                           "Workflow abgeschlossen: " +
+                           (link["run"]["conclusion"] or "unbekannt"))
+            elif link and link["approved"]:
+                primary = "GitHub-Überwachung aktiv"
+            elif link:
+                primary = "GitHub-Workflow wartet auf Freigabe"
+            else:
+                primary = action_title
+            self.overview.setText(
+                primary + "\n" +
+                (row["title"] or "Noch keine Aufgabenbeschreibung.") +
+                ("\nFehler: " + row["reason"] if row["status"] == "ERROR" else ""))
             if link:
                 run = link["run"]
                 details = (
