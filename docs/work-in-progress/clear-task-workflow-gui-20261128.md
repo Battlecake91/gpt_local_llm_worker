@@ -32,3 +32,14 @@ Bei bereits vorhandenem `DONE/WAIT_GITHUB_ACTIONS` mit verworfener URL die **let
 - `ChatTaskEngine.shutdown()` wartet jetzt begrenzt (maximal zwei Sekunden) auf den laufenden Worker. Im regulären Qt-Prozess bleibt längere Ollama-Inferenz daemonisiert, der Benutzer muss beim Schließen nicht auf den HTTP-Timeout warten.
 - CI kompiliert `src/worker` explizit, auch wenn der Qt-GUI-Entrypoint mangels PySide6 in der Linux-CI nicht importiert/gestartet wird.
 - **Live-/visuelle Windows-Qt-Abnahme ausstehend.** Das CLI-Update wechselt bewusst in den neuen Feature-Branch; bisherige Branches bleiben unangetastet.
+
+## Hotfix: Fenster erscheint auf Windows nicht, Ctrl+C wirkungslos
+- Benutzer bestätigt: Nach Umschalten auf die neue Zweispalten-GUI erschien kein sichtbares Fenster, `Ctrl+C` im Startterminal konnte den Prozess nicht abbrechen. Der genaue lokale Stack-Trace ist nicht verfügbar, daher ist die Ursache nicht abschließend bewiesen.
+- Sofortmaßnahme: Hängende Prozesse mit PowerShell per WMI-`CommandLine -match 'worker\\.chat_sync_gui'` identifizieren und gezielt `Stop-Process -Id ... -Force`; nicht alle Python-Prozesse pauschal beenden.
+- Neue **echte** Qt-Smoke-Tests `tests/test_chat_gui_startup.py`: `QApplication`/Window mit vorgefüllter SQLite-Datenbank, Chat und Klassifikation unter `QT_QPA_PLATFORM=offscreen` starten; sichtbares `chatTasksWindow`, selektierter Chat und Aufgabe sowie aufklappbarer Verlauf werden geprüft.
+- GitHub CI installiert `.[test,gui]`, erforderliche Linux-EGL/OpenGL/XKB-Bibliotheken und testet zusätzlich auf `windows-latest`.
+- Vermuteter Performance-Blockierer beim Start: `Window.__init__` führte `refresh()` **vor** `window.show()` aus; `render_messages()` baute bei jedem Refresh den gesamten Chatverlauf als `QTextEdit`-Dokument auf, selbst bei eingeklappter Ansicht. Auf umfangreichen Gesprächen kann das die GUI und Python-Signalverarbeitung blockieren.
+- Korrektur: Initiales Laden erst mit `QTimer.singleShot(0, self.refresh)`, vollständiger Chattext nur bei aufklappbarer aktiver Ansicht laden. SQLite-Chatkontext für `WAIT_GITHUB_ACTIONS` nur einmal für die tatsächlich aktuelle Aufgabe prüfen, nicht wiederholt für jede historische Klassifikation.
+- `SIGINT`-Handler plus regelmäßiger kleiner Qt-Timer, damit `Ctrl+C` im Konsolenbetrieb das Eventloop-Ende anstoßen kann.
+- Keine API-/SSH-/Browser-Sendeänderung; lokale GUI bleibt weiterhin manuell freigegeben.
+- Unklar bis Live-Abnahme: Auflösung des konkreten Windows-Hängers auf der tatsächlichen Nutzer-Datenbank. Headless-Qt-Smoketests sichern bekannte Initialisierungspfade ab, ersetzen keinen interaktiven Windows-Livetest.
