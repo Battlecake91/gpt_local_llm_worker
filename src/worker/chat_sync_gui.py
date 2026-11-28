@@ -22,6 +22,7 @@ from worker.chat_tasks import ChatTaskEngine, ACTIONS_REQUIRING_USER, identity
 from worker.github_run_monitor import GitHubMonitorError, GitHubRunMonitor, extract_run_urls, parse_run_url
 from worker.github_task_links import TaskRunLinks
 from worker.task_dashboard import task_view
+from worker.message_presentation import message_status
 
 
 def main():
@@ -72,7 +73,7 @@ def main():
     class Window(QMainWindow):
         def __init__(self):
             super().__init__()
-            self.setWindowTitle("GPT Local Worker | Chat → Nachrichten → Aktionen 3.0")
+            self.setWindowTitle("GPT Local Worker | Chat → Nachrichten → Aktionen 3.1")
             self.resize(1400, 800)
             self.chats_data = []
             self.tasks_data = []
@@ -90,7 +91,7 @@ def main():
             layout.setContentsMargins(12, 12, 12, 12)
             layout.setSpacing(8)
 
-            banner = QLabel("CHATS   →   NACHRICHTEN   →   ANALYSE & AKTIONEN   |   Version 3.0")
+            banner = QLabel("CHATS   →   NACHRICHTEN   →   ANALYSE & AKTIONEN   |   Version 3.1")
             banner.setStyleSheet("font-size: 18px; font-weight: 600; padding: 6px 0;")
             layout.addWidget(banner, 0)
             header = QHBoxLayout()
@@ -163,6 +164,12 @@ def main():
             self.analysis_explanation.setWordWrap(True)
             self.analysis_explanation.setTextInteractionFlags(Qt.TextSelectableByMouse)
             detail_layout.addWidget(self.analysis_explanation)
+            self.analysis_source = QLabel("")
+            self.analysis_source.setObjectName("analysisSource")
+            self.analysis_source.setWordWrap(True)
+            self.analysis_source.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            self.analysis_source.setStyleSheet("color: palette(mid);")
+            detail_layout.addWidget(self.analysis_source)
 
             detail_layout.addWidget(QLabel("MÖGLICHE NÄCHSTE AKTION"))
             self.next_action = QLabel("Nachricht auswählen.")
@@ -182,6 +189,9 @@ def main():
             self.proposed_run.setObjectName("workflowSummary")
             self.proposed_run.setWordWrap(True)
             self.proposed_run.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            self.proposed_run.setStyleSheet(
+                "QLabel#workflowSummary { padding: 10px; border: 1px solid "
+                "palette(mid); border-radius: 6px; background: palette(alternate-base); }")
             detail_layout.addWidget(self.proposed_run)
             self.approve_run = QPushButton("Diesen GitHub-Run überwachen")
             self.approve_run.clicked.connect(self.approve_selected_run)
@@ -192,40 +202,56 @@ def main():
             self.open_run_button.setVisible(False)
             detail_layout.addWidget(self.open_run_button)
 
+            # A checkable QGroupBox disables children but does not hide them.
+            # Put each section in a dedicated container and actually collapse it.
             self.technical_group = QGroupBox("Technische Diagnose")
             self.technical_group.setCheckable(True)
             self.technical_group.setChecked(False)
             technical_layout = QVBoxLayout(self.technical_group)
+            self.technical_content = QWidget()
+            technical_content_layout = QVBoxLayout(self.technical_content)
+            technical_content_layout.setContentsMargins(0, 0, 0, 0)
             self.task_details = QTextEdit()
             self.task_details.setReadOnly(True)
             self.task_details.setFont(QFont("Consolas", 9))
-            self.task_details.setMinimumHeight(110)
-            technical_layout.addWidget(self.task_details)
+            self.task_details.setMinimumHeight(100)
+            self.task_details.setMaximumHeight(190)
+            technical_content_layout.addWidget(self.task_details)
+            technical_layout.addWidget(self.technical_content)
             detail_layout.addWidget(self.technical_group)
 
-            self.advanced_github = QGroupBox("GitHub-Runs manuell verwalten")
+            self.advanced_github = QGroupBox("Zusätzliche GitHub-Runs verwalten")
             self.advanced_github.setCheckable(True)
             self.advanced_github.setChecked(False)
             github_layout = QVBoxLayout(self.advanced_github)
-            github_layout.addWidget(QLabel("Zusätzliche GitHub-Actions-Run-URL"))
+            self.github_content = QWidget()
+            github_content_layout = QVBoxLayout(self.github_content)
+            github_content_layout.setContentsMargins(0, 0, 0, 0)
+            github_content_layout.addWidget(QLabel("Run-URL manuell hinzufügen"))
             self.github_url = QLineEdit()
             self.github_url.setPlaceholderText(
                 "https://github.com/OWNER/REPO/actions/runs/123456789")
-            github_layout.addWidget(self.github_url)
+            self.github_url.textChanged.connect(self.on_github_url_changed)
+            github_content_layout.addWidget(self.github_url)
             github_buttons = QHBoxLayout()
             self.github_watch_button = QPushButton("Run überwachen")
+            self.github_watch_button.setEnabled(False)
             self.github_watch_button.clicked.connect(self.watch_run)
             github_buttons.addWidget(self.github_watch_button)
             self.github_unwatch_button = QPushButton("Überwachung beenden")
             self.github_unwatch_button.clicked.connect(self.unwatch_run)
             github_buttons.addWidget(self.github_unwatch_button)
-            github_layout.addLayout(github_buttons)
+            github_content_layout.addLayout(github_buttons)
             self.github_runs = QListWidget()
-            self.github_runs.setMinimumHeight(115)
-            github_layout.addWidget(self.github_runs)
-            self.github_message = QLabel("Manuelle Überwachung ist optional.")
+            self.github_runs.setMinimumHeight(100)
+            self.github_runs.setMaximumHeight(180)
+            github_content_layout.addWidget(self.github_runs)
+            self.github_message = QLabel("")
+            self.github_message.setObjectName("manualGithubMessage")
             self.github_message.setWordWrap(True)
-            github_layout.addWidget(self.github_message)
+            self.github_message.setVisible(False)
+            github_content_layout.addWidget(self.github_message)
+            github_layout.addWidget(self.github_content)
             detail_layout.addWidget(self.advanced_github)
             detail_layout.addStretch(1)
             right_scroll.setWidget(detail_column)
@@ -233,10 +259,12 @@ def main():
             splitter.setSizes([275, 540, 575])
             layout.addWidget(splitter, 1)
 
-            for group in (self.technical_group, self.advanced_github):
-                group.toggled.connect(
-                    lambda checked, section=group: self.toggle_section(section, checked))
-                self.toggle_section(group, False)
+            self.technical_group.toggled.connect(
+                self.technical_content.setVisible)
+            self.advanced_github.toggled.connect(
+                self.github_content.setVisible)
+            self.technical_content.hide()
+            self.github_content.hide()
 
             self.model_status = QLabel("Systemstatus: Ollama noch nicht geprüft")
             layout.addWidget(self.model_status, 0)
@@ -261,6 +289,8 @@ def main():
         def on_chat_selected(self, _index):
             self.selected_chat_identity = None
             self.selected_message_key = None
+            self.github_message.clear()
+            self.github_message.hide()
             self.refresh()
 
         def on_message_selected(self, _index):
@@ -370,15 +400,12 @@ def main():
             for i, m in enumerate(self.messages_data):
                 preview = " ".join(m["text"].split())[:115] or "(leere Nachricht)"
                 role = "CHATGPT" if m["role"] == "assistant" else "DU"
-                if not m["complete"]:
-                    state = "Wird geschrieben"
-                elif m["role"] == "user":
-                    state = "Benutzernachricht"
-                else:
-                    task_id = identity(chat["conversation_id"], m) if chat else ""
+                linked_task = None
+                if chat and m["role"] == "assistant":
+                    task_id = identity(chat["conversation_id"], m)
                     linked_task = by_id.get(task_id)
-                    state = (("Analyse: " + linked_task["status"])
-                             if linked_task else "Nicht analysiert")
+                link = run_links.status(linked_task["task_id"]) if linked_task else None
+                state = message_status(m, linked_task, link)
                 label = f'#{m["ordinal"] + 1}  {role}  |  {state}\n{preview}'
                 item = self.message_list.item(i)
                 if item.text() != label:
@@ -443,16 +470,21 @@ def main():
             else:
                 state = task_view(task, link)
                 headline = state["headline"]
-                explanation = (
-                    f'Ollama: {task["model"] or "Modell ausstehend"}\n'
-                    f'Klassifikation: {task["status"]} / {task["action"] or "-"}\n'
-                    f'Begründung: {task["reason"] or "-"}')
+                explanation = (task["reason"] or
+                               "Keine Begründung von Ollama gespeichert.")
                 step = state["next_step"]
                 if not latest and state["can_approve"]:
                     step = ("Historische Antwort: die GitHub-Freigabe ist nur für "
                             "die letzte unveränderte ChatGPT-Antwort möglich.")
             self.overview.setText(headline)
             self.analysis_explanation.setText(explanation)
+            if task:
+                self.analysis_source.setText(
+                    "Ollama: " + (task["model"] or "nicht angegeben") +
+                    "  |  " + ("Analyse abgeschlossen" if task["status"] == "DONE"
+                               else "Analyse: " + task["status"]))
+            else:
+                self.analysis_source.setText("")
             self.next_action.setText(step)
 
             if task:
@@ -476,6 +508,7 @@ def main():
                 self.task_details.setPlainText(details)
             self.github_heading.setVisible(bool(link))
             self.proposed_run.setVisible(bool(link))
+            self.analysis_source.setVisible(bool(task))
             # Avoid old runs appearing as if they belong to an unrelated
             # selected answer. Global run history stays in manual management.
 
@@ -535,7 +568,7 @@ def main():
             if not (chat and message and task and message == self.messages_data[-1]
                     and message["role"] == "assistant" and message["complete"]
                     and chat["online"] and not chat["generating"]):
-                self.github_message.setText("Freigabe abgelehnt: Nachricht ist nicht die aktuelle abgeschlossene Antwort.")
+                self.set_github_feedback("Freigabe abgelehnt: Nachricht ist nicht die aktuelle abgeschlossene Antwort.")
                 return
             link = run_links.get(task["task_id"])
             if not link or link["approved"]:
@@ -543,28 +576,40 @@ def main():
             try:
                 run_links.approve(task["task_id"], expected_url=link["url"])
             except GitHubMonitorError as exc:
-                self.github_message.setText("Freigabe abgelehnt: " + str(exc))
+                self.set_github_feedback("Freigabe abgelehnt: " + str(exc))
                 return
-            self.github_message.setText("Überwachung für ausgewählte Nachricht freigegeben.")
+            self.set_github_feedback("Überwachung für ausgewählte Nachricht freigegeben.")
             self.refresh()
 
+        def on_github_url_changed(self, value):
+            self.github_watch_button.setEnabled(bool(value.strip()))
+            self.github_message.clear()
+            self.github_message.hide()
+
+        def set_github_feedback(self, value):
+            self.github_message.setText(value)
+            self.github_message.setVisible(bool(value))
+
         def watch_run(self):
-            try:
-                url = github_monitor.watch(self.github_url.text().strip())
-            except GitHubMonitorError as exc:
-                self.github_message.setText("Ungültiger GitHub-Run-Link: " + str(exc))
+            raw = self.github_url.text().strip()
+            if not raw:
                 return
-            self.github_message.setText("Run wird lesend überwacht: " + url)
+            try:
+                url = github_monitor.watch(raw)
+            except GitHubMonitorError as exc:
+                self.set_github_feedback("Ungültiger GitHub-Run-Link: " + str(exc))
+                return
             self.github_url.clear()
+            self.set_github_feedback("Run wird lesend überwacht: " + url)
             self.render_github_runs()
 
         def unwatch_run(self):
             item = self.github_runs.currentItem()
             if item is None:
-                self.github_message.setText("Bitte einen Run auswählen.")
+                self.set_github_feedback("Bitte einen Run auswählen.")
                 return
             github_monitor.unwatch(item.data(Qt.UserRole))
-            self.github_message.setText("Überwachung beendet.")
+            self.set_github_feedback("Überwachung beendet.")
             self.render_github_runs()
 
         def analyze_selected(self):
