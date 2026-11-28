@@ -73,7 +73,7 @@ def normalize_model_run_url(value: object, candidates: list[str]) -> str | None:
     raw = value.strip()
     if raw.startswith("[") and raw.endswith(")"):
         import re
-        match = re.fullmatch(r"\\[[^\\]\\n]*\\]\\((https://[^\\s()]+)\\)", raw)
+        match = re.fullmatch(r"\[[^\]\n]*\]\((https://[^\s()]+)\)", raw)
         if match:
             raw = match.group(1)
     elif len(raw) >= 2 and raw[0] == raw[-1] == "`":
