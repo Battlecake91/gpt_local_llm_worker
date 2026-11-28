@@ -35,6 +35,18 @@ def test_gui_window_is_constructed_and_visible(tmp_path):
                 raise RuntimeError("populated_chat_not_rendered")
             if win.chats.currentRow() != 0:
                 raise RuntimeError("chat_selection_missing")
+            if win.history_toggle.isChecked():
+                raise RuntimeError("history_should_be_collapsed")
+            if len(win.all_chat_tasks) != 2 or win.task_list.count() != 1:
+                raise RuntimeError("latest_task_should_be_only_default")
+            win.history_toggle.setChecked(True)
+            self.processEvents()
+            if win.task_list.count() != 2:
+                raise RuntimeError("history_does_not_reveal_old_tasks")
+            win.history_toggle.setChecked(False)
+            self.processEvents()
+            if win.task_list.count() != 1:
+                raise RuntimeError("history_does_not_collapse")
             if win.messages.toPlainText():
                 raise RuntimeError("collapsed_chat_eagerly_rendered")
             win.chat_text_group.setChecked(True)
@@ -72,6 +84,12 @@ def test_gui_window_is_constructed_and_visible(tmp_path):
     }))
     message = store.messages(42)[-1]
     ledger = TaskLedger(store)
+    older = {"message_id": "old-assistant", "sha256": "0" * 64}
+    assert ledger.begin(42, "chat-live", older)
+    ledger.update(identity("chat-live", older), "DONE", TaskDecision(
+        "WAIT_GITHUB_ACTIONS", "Alter CI-Workflow", "Historischer Eintrag",
+        "mock-qwen", False, None
+    ))
     assert ledger.begin(42, "chat-live", message)
     task_id = identity("chat-live", message)
     ledger.update(task_id, "DONE", TaskDecision(
