@@ -124,6 +124,7 @@ class ChatTaskEngine:
         self.ledger = TaskLedger(store)
         self.auto_enabled = auto_enabled
         self.seen: dict[tuple[int, str], str] = {}
+        self.generating_seen: set[tuple[int, str]] = set()
         self.jobs: queue.Queue[tuple[int, str, str, list[dict]]] = queue.Queue()
         self.stop_event = threading.Event()
         self.thread = threading.Thread(target=self._run, daemon=True,
@@ -165,18 +166,26 @@ class ChatTaskEngine:
         for key in tuple(self.seen):
             if key not in active_keys:
                 del self.seen[key]
+        self.generating_seen.intersection_update(active_keys)
         for chat in online:
+            key = (chat["tab_id"], chat["conversation_id"])
+            if chat["generating"]:
+                self.generating_seen.add(key)
             latest = self.latest(chat["tab_id"])
             if not latest:
                 continue
             _, messages = latest
             msg = messages[-1]
-            key = (chat["tab_id"], chat["conversation_id"])
             task_id = identity(chat["conversation_id"], msg)
             if key not in self.seen:
-                # First observed message is historical: import only as context.
                 self.seen[key] = task_id
+                if key in self.generating_seen:
+                    # The worker actually observed this answer being generated.
+                    # Do not mistakenly baseline its first completed snapshot.
+                    self.generating_seen.discard(key)
+                    self.enqueue(chat["tab_id"])
                 continue
+            self.generating_seen.discard(key)
             if self.seen[key] == task_id:
                 continue
             self.seen[key] = task_id
