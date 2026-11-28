@@ -37,7 +37,7 @@ def task_view(task: dict | None, link: dict | None) -> dict:
         "next_step": "Keine Aktion erforderlich.",
         "button": "Kein Workflow zur Freigabe",
         "can_approve": False,
-            "url": None,
+        "url": None,
     }
 
     if status == "ERROR":
