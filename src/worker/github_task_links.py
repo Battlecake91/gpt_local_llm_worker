@@ -123,6 +123,14 @@ class TaskRunLinks:
                 approved_at=? WHERE task_id=?""", (time.time(), task_id))
         return result
 
+    def latest_approved_for_conversation(self, conversation_id: str) -> dict | None:
+        """Latest user-approved GitHub run for the selected conversation only."""
+        with self.lock, self.store.connect() as db:
+            row = db.execute("""SELECT task_id FROM task_github_runs
+                WHERE conversation_id=? AND approved=1
+                ORDER BY approved_at DESC LIMIT 1""", (conversation_id,)).fetchone()
+        return self.status(row[0]) if row else None
+
     def status(self, task_id: str) -> dict | None:
         link = self.get(task_id)
         if link is None:
