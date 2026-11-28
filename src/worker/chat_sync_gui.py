@@ -466,7 +466,8 @@ def main():
                 self.proposed_run.setText(details)
                 can_approve = (
                     not link["approved"] and
-                    row["action"] == "WAIT_GITHUB_ACTIONS")
+                    row["action"] == "WAIT_GITHUB_ACTIONS" and
+                    not (run and run["status"] == "completed"))
                 self.approve_run.setEnabled(can_approve)
                 if run and run["status"] == "completed":
                     self.approve_run.setText(
