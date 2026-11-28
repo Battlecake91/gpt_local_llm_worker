@@ -225,3 +225,8 @@ class ChatTaskEngine:
 
     def shutdown(self):
         self.stop_event.set()
+        # The test fixture must not delete SQLite while its worker is still
+        # finishing a queued classification. Bound the wait for GUI shutdown;
+        # a real remote Ollama request can take longer and remains daemonized.
+        if self.thread.is_alive():
+            self.thread.join(timeout=2.0)
