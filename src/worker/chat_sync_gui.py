@@ -19,6 +19,7 @@ from worker.chat_gui_pairing import (
 from worker.chat_task_classifier import ChatTaskClassifier
 from worker.chat_tasks import ChatTaskEngine, ACTIONS_REQUIRING_USER
 from worker.github_run_monitor import GitHubMonitorError, GitHubRunMonitor
+from worker.github_task_links import TaskRunLinks
 
 
 def main():
@@ -58,6 +59,7 @@ def main():
     classifier = ChatTaskClassifier(args.ollama_profiles)
     tasks = ChatTaskEngine(store, classifier)
     github_monitor = GitHubRunMonitor(store)
+    run_links = TaskRunLinks(store, github_monitor)
     api = create_app(store, token, args.extension_id)
     config = uvicorn.Config(api, host="127.0.0.1", port=args.port,
                             access_log=False, log_level="warning")
@@ -130,6 +132,13 @@ def main():
             self.task_details.setFont(QFont("Consolas", 9))
             self.task_details.setMaximumHeight(220)
             tasks_layout.addWidget(self.task_details)
+            self.proposed_run = QLabel("GitHub-Aufgabenzuordnung: keine Auswahl")
+            self.proposed_run.setWordWrap(True)
+            tasks_layout.addWidget(self.proposed_run)
+            self.approve_run = QPushButton("Vorgeschlagenen Run überwachen")
+            self.approve_run.setEnabled(False)
+            self.approve_run.clicked.connect(self.approve_selected_run)
+            tasks_layout.addWidget(self.approve_run)
             tasks_layout.addWidget(QLabel("GitHub Actions: Run-URL explizit hinzufügen"))
             self.github_url = QLineEdit()
             self.github_url.setPlaceholderText(
@@ -206,6 +215,14 @@ def main():
 
             visible = {c["conversation_id"] for c in self.chats_data if c["online"]}
             self.tasks_data = tasks.ledger.list(visible)
+            active_chat_map = {
+                c["tab_id"]: c for c in self.chats_data if c["online"]
+            }
+            for task in self.tasks_data:
+                if task["action"] == "WAIT_GITHUB_ACTIONS" and task["status"] == "DONE":
+                    chat = active_chat_map.get(task["tab_id"])
+                    if chat is not None:
+                        run_links.propose(task, chat, store.messages(chat["tab_id"]))
             desired_task_ids = [row["task_id"] for row in self.tasks_data]
             current_task_ids = [
                 self.task_list.item(i).data(Qt.UserRole)
@@ -280,8 +297,28 @@ def main():
             if not 0 <= index < len(self.tasks_data):
                 if self.task_details.toPlainText():
                     self.task_details.clear()
+                self.proposed_run.setText("GitHub-Aufgabenzuordnung: keine Auswahl")
+                self.approve_run.setEnabled(False)
                 return
             row = self.tasks_data[index]
+            link = run_links.status(row["task_id"])
+            if link:
+                run = link["run"]
+                details = (
+                    "Run: " + link["url"] + "\n" +
+                    ("Bereits freigegeben" if link["approved"] else "Freigabe erforderlich") +
+                    (" | " + (run["conclusion"] or run["status"])
+                     if run else "")
+                )
+                self.proposed_run.setText(details)
+                self.approve_run.setEnabled(
+                    not link["approved"] and row["action"] == "WAIT_GITHUB_ACTIONS")
+            else:
+                self.proposed_run.setText(
+                    "Keine eindeutige GitHub-Run-URL in dieser Antwort."
+                    if row["action"] == "WAIT_GITHUB_ACTIONS" else
+                    "Keine GitHub-Überwachung vorgeschlagen.")
+                self.approve_run.setEnabled(False)
             detail = (
                 "Status: " + row["status"] +
                 "\nAktion: " + (row["action"] or "-") +
@@ -344,6 +381,24 @@ def main():
                             run["name"] or run["url"],
                             QSystemTrayIcon.Information, 8000)
                         github_monitor.mark_notified(run["url"])
+
+        def approve_selected_run(self):
+            selected = self.task_list.currentRow()
+            if not 0 <= selected < len(self.tasks_data):
+                return
+            task = self.tasks_data[selected]
+            link = run_links.get(task["task_id"])
+            if not link or link["approved"]:
+                return
+            try:
+                url = run_links.approve(task["task_id"], expected_url=link["url"])
+            except GitHubMonitorError as exc:
+                self.github_message.setText("Freigabe abgelehnt: " + str(exc))
+                return
+            self.github_message.setText(
+                "GitHub-Run für die ausgewählte Chat-Aufgabe freigegeben: " + url)
+            self.render_task(selected)
+            self.render_github_runs()
 
         def watch_run(self):
             try:
