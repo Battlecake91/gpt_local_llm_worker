@@ -46,9 +46,8 @@ def parse_run_url(value: str) -> RunAddress:
     if not isinstance(value, str) or len(value) > 400:
         raise GitHubMonitorError("invalid_run_url")
     parts = urlsplit(value)
-    if (parts.scheme != "https" or parts.hostname != "github.com" or
-            parts.port not in (None, 443) or parts.username or parts.password or
-            parts.query or parts.fragment or parts.netloc != "github.com"):
+    if (parts.scheme != "https" or parts.netloc != "github.com" or
+            parts.query or parts.fragment):
         raise GitHubMonitorError("github_run_link_required")
     match = RUN_PATH.fullmatch(parts.path)
     if not match or match[1].startswith(".") or match[2].startswith("."):
@@ -93,7 +92,8 @@ def read_run(address: RunAddress, *, client: httpx.Client | None = None) -> dict
 class GitHubRunMonitor:
     """Background polling with SQLite persistence and explicit per-run enrollment."""
 
-    def __init__(self, store, *, interval: float = 45.0, client: httpx.Client | None = None):
+    def __init__(self, store, *, interval: float = 45.0, client: httpx.Client | None = None,
+                 start_thread: bool = True):
         self.store = store
         self.interval = max(5.0, interval)
         self.client = client
@@ -110,7 +110,8 @@ class GitHubRunMonitor:
             )""")
         self.thread = threading.Thread(target=self._loop, daemon=True,
                                        name="GitHubActionsReadOnlyMonitor")
-        self.thread.start()
+        if start_thread:
+            self.thread.start()
 
     def watch(self, url: str) -> str:
         address = parse_run_url(url)
@@ -185,4 +186,5 @@ class GitHubRunMonitor:
     def shutdown(self):
         self.stop_event.set()
         self.wakeup.set()
-        self.thread.join(timeout=14)
+        if self.thread.is_alive():
+            self.thread.join(timeout=14)
