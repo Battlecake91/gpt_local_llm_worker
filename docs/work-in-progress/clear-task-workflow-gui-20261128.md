@@ -26,3 +26,9 @@ Bei bereits vorhandenem `DONE/WAIT_GITHUB_ACTIONS` mit verworfener URL die **let
 ## Grenzen
 - Das Modell kann immer noch falsche Entscheidungen treffen; mehrere unterschiedlich gemeinte Links bleiben ohne automatische Freigabe.
 - Die GUI ist ohne Windows-/Qt-Laufzeittest nicht abschließend visuell validiert. Kein Merge auf `main`.
+
+## CI-Regressionsbefund und Schutz gegen Thread-Race
+- Bei einem vollständigen CI-Lauf trat ein bereits zuvor sporadisch beobachteter Fehler auf: Der Ollama-Klassifikator arbeitete nach `ChatTaskEngine.shutdown()` noch kurz weiter und berührte eine durch `TemporaryDirectory` schon gelöschte SQLite-Datenbank. Fehler `Directory not empty` oder `no such table: chats`.
+- `ChatTaskEngine.shutdown()` wartet jetzt begrenzt (maximal zwei Sekunden) auf den laufenden Worker. Im regulären Qt-Prozess bleibt längere Ollama-Inferenz daemonisiert, der Benutzer muss beim Schließen nicht auf den HTTP-Timeout warten.
+- CI kompiliert `src/worker` explizit, auch wenn der Qt-GUI-Entrypoint mangels PySide6 in der Linux-CI nicht importiert/gestartet wird.
+- **Live-/visuelle Windows-Qt-Abnahme ausstehend.** Das CLI-Update wechselt bewusst in den neuen Feature-Branch; bisherige Branches bleiben unangetastet.
