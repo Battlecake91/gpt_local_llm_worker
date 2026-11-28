@@ -17,6 +17,30 @@ import httpx
 
 
 RUN_PATH = re.compile(r"^/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/actions/runs/([1-9][0-9]{0,18})/?$")
+# Extract candidates from untrusted captured text. Only a fully validated
+# GitHub run URL is eligible for Ollama to choose; the model cannot invent one.
+RUN_LINK_IN_TEXT = re.compile(
+    r"https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"
+    r"/actions/runs/[1-9][0-9]{0,18}/?"
+)
+
+
+def extract_run_urls(text: str) -> list[str]:
+    urls = set()
+    for match in RUN_LINK_IN_TEXT.finditer(text):
+        before = text[match.start() - 1:match.start()]
+        after = text[match.end():match.end() + 1]
+        if before and (before.isalnum() or before in "/@._-"):
+            continue
+        if after and (after.isalnum() or after in "/?&#"):
+            continue
+        try:
+            urls.add(parse_run_url(match.group()).url)
+        except GitHubMonitorError:
+            continue
+    return sorted(urls)
+
+
 STATUSES = {"queued", "in_progress", "waiting", "pending", "requested", "completed"}
 CONCLUSIONS = {"success", "failure", "cancelled", "skipped", "timed_out",
                "action_required", "neutral", "startup_failure", "stale"}
