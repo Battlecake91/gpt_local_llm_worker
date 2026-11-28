@@ -168,7 +168,7 @@ def main():
             self.analysis_source.setObjectName("analysisSource")
             self.analysis_source.setWordWrap(True)
             self.analysis_source.setTextInteractionFlags(Qt.TextSelectableByMouse)
-            self.analysis_source.setStyleSheet("color: palette(mid);")
+            self.analysis_source.setStyleSheet("font-size: 11px;")
             detail_layout.addWidget(self.analysis_source)
 
             detail_layout.addWidget(QLabel("MÖGLICHE NÄCHSTE AKTION"))
