@@ -39,8 +39,20 @@ def test_gui_window_is_constructed_and_visible(tmp_path):
                 raise RuntimeError("missing_explicit_approval_control")
             if not win.open_run_button.isVisible():
                 raise RuntimeError("missing_github_open_button")
-            if "Nächster Schritt" not in win.next_action.text() and not win.next_action.text():
+            if not win.next_action.text():
                 raise RuntimeError("next_action_missing")
+            trace = {key: label.text() for key, (_, label)
+                     in win.provenance_rows.items()}
+            if len(trace) != 5 or "Der Workflow läuft" not in trace["source"]:
+                raise RuntimeError("assistant_message_source_missing")
+            if "Ollama (mock-qwen)" not in trace["analysis"]:
+                raise RuntimeError("model_decision_not_shown")
+            if "46179364959" not in trace["selection"]:
+                raise RuntimeError("workflow_source_not_shown")
+            if "Noch keine Freigabe" not in trace["consent"]:
+                raise RuntimeError("consent_state_not_shown")
+            if "Kein durch diese Aufgabe" not in trace["outcome"]:
+                raise RuntimeError("unapproved_run_misrepresented")
             if win.chats.currentRow() != 0:
                 raise RuntimeError("chat_selection_missing")
             if win.history_toggle.isChecked():
