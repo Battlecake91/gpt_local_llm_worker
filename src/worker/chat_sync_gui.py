@@ -76,6 +76,7 @@ def main():
             self.chats_data = []
             self.tasks_data = []
             self.github_data = []
+            self.all_chat_tasks = []
             self.setObjectName("chatTasksWindow")
 
             root = QWidget()
@@ -135,12 +136,18 @@ def main():
                 "palette(mid); border-radius: 6px; background: "
                 "palette(alternate-base); font-size: 14px; font-weight: 600; }")
 
-            detail_layout.addWidget(QLabel("Aufgaben dieses Chats"))
+            self.history_toggle = QGroupBox("Ältere Aufgaben dieses Chats anzeigen")
+            self.history_toggle.setCheckable(True)
+            self.history_toggle.setChecked(False)
+            history_layout = QVBoxLayout(self.history_toggle)
             self.task_list = QListWidget()
             self.task_list.setObjectName("chatTaskList")
-            self.task_list.setMaximumHeight(150)
+            self.task_list.setMaximumHeight(220)
             self.task_list.currentRowChanged.connect(self.render_task)
-            detail_layout.addWidget(self.task_list)
+            history_layout.addWidget(self.task_list)
+            detail_layout.addWidget(self.history_toggle)
+            self.history_toggle.toggled.connect(self.on_history_toggled)
+            self.toggle_section(self.history_toggle, False)
 
             detail_layout.addWidget(QLabel("3  GITHUB-WORKFLOW"))
             self.proposed_run = QLabel("Für diese Aufgabe ist kein Run vorgeschlagen.")
@@ -235,6 +242,10 @@ def main():
             if checked and section is self.chat_text_group:
                 self.render_messages(self.chats.currentRow())
 
+        def on_history_toggled(self, checked):
+            self.toggle_section(self.history_toggle, checked)
+            self.refresh()
+
         def refresh(self):
             tasks.tick()
             self.chats_data = sorted(store.list(), key=lambda chat: chat["tab_id"])
@@ -275,10 +286,15 @@ def main():
                 (chat for chat in self.chats_data
                  if chat["tab_id"] == selected_tab), None)
             visible = {selected_chat["conversation_id"]} if selected_chat and selected_chat["online"] else set()
-            self.tasks_data = [
+            self.all_chat_tasks = [
                 task for task in tasks.ledger.list(visible)
                 if task["tab_id"] == selected_tab
             ]
+            # TaskLedger.list() is ordered newest first. The default view
+            # shows one relevant task, never an unbounded pile of old results.
+            self.tasks_data = (self.all_chat_tasks
+                               if self.history_toggle.isChecked()
+                               else self.all_chat_tasks[:1])
             if selected_chat is not None and selected_chat["online"] and not selected_chat["generating"]:
                 # Only the latest answer can be approved. Fetch the chat once,
                 # not once per historical task during every Qt refresh.
@@ -408,6 +424,7 @@ def main():
                 self.proposed_run.setText("Kein GitHub-Workflow vorgeschlagen.")
                 self.overview.setText("Für diesen Chat liegt noch keine analysierte Aufgabe vor.")
                 self.approve_run.setEnabled(False)
+                self.approve_run.setText("Diesen Workflow überwachen")
                 return
             row = self.tasks_data[index]
             link = run_links.status(row["task_id"])
@@ -447,8 +464,18 @@ def main():
                      "Bereit zur Freigabe: bisher keine GitHub-Abfrage")
                 )
                 self.proposed_run.setText(details)
-                self.approve_run.setEnabled(
-                    not link["approved"] and row["action"] == "WAIT_GITHUB_ACTIONS")
+                can_approve = (
+                    not link["approved"] and
+                    row["action"] == "WAIT_GITHUB_ACTIONS")
+                self.approve_run.setEnabled(can_approve)
+                if run and run["status"] == "completed":
+                    self.approve_run.setText(
+                        "Workflow bereits abgeschlossen: " +
+                        (run["conclusion"] or "unbekannt").upper())
+                elif link["approved"]:
+                    self.approve_run.setText("Überwachung bereits freigegeben")
+                else:
+                    self.approve_run.setText("Diesen Workflow überwachen")
             else:
                 self.proposed_run.setText(
                     "Workflow wartet auf Zuordnung: Ollama hat keinen belegbaren "
@@ -456,6 +483,7 @@ def main():
                     if row["action"] == "WAIT_GITHUB_ACTIONS" else
                     "Diese Aufgabe benötigt keine GitHub-Überwachung.")
                 self.approve_run.setEnabled(False)
+                self.approve_run.setText("Kein Workflow zur Freigabe")
             detail = (
                 "Status: " + row["status"] +
                 "\nAktion: " + (row["action"] or "-") +
