@@ -5,7 +5,7 @@ const vm=require("node:vm");
 const path=require("node:path");
 const source=fs.readFileSync(path.join(__dirname,"../extension-active/background.js"),"utf8");
 
-function setup({serverExtensionId="a".repeat(32),snapshotResponse=null}={}) {
+function setup({serverExtensionId="a".repeat(32),snapshotResponse=null,missingReceiver=false}={}) {
   const listeners={},store={local:{bridgeToken:"x".repeat(64)},session:{}};
   const tabs=[
     {id:11,windowId:1,active:true,title:"Andere Seite",url:"https://example.org/"},
@@ -35,16 +35,23 @@ function setup({serverExtensionId="a".repeat(32),snapshotResponse=null}={}) {
     tabs:{
       query:async()=>tabs,
       get:async id=>tabs.find(t=>t.id===id)||null,
-      sendMessage:async()=>snapshotResponse,
+      sendMessage:async()=>{
+        if(missingReceiver && injections.length===0)throw Error("Receiving end does not exist");
+        return snapshotResponse;
+      },
       onRemoved:{addListener:f=>listeners.removed=f},
       onUpdated:{addListener:f=>listeners.updated=f}
     },
     alarms:{
       create:()=>{},
       onAlarm:{addListener:f=>listeners.alarm=f}
+    },
+    scripting:{
+      executeScript:async options=>{injections.push(options);return [];}
     }
   };
   const requests=[];
+  const injections=[];
   const fetch=async(uri,options)=>{
     requests.push({uri,options});
     return {ok:true,json:async()=>({ok:true,extension_id:serverExtensionId})};
@@ -53,7 +60,7 @@ function setup({serverExtensionId="a".repeat(32),snapshotResponse=null}={}) {
     setTimeout,console});
   const invoke=(msg,sender={url:chrome.runtime.getURL("popup.html")})=>
     new Promise(resolve=>listeners.message(msg,sender,result=>resolve(result)));
-  return {tabs,store,requests,invoke,listeners,chrome};
+  return {tabs,store,requests,injections,invoke,listeners,chrome};
 }
 
 test("popup enumerates open chats across all windows without active-tab assumptions",async()=>{
@@ -138,4 +145,23 @@ test("sync cannot be requested for an unmonitored tab",async()=>{
   const r=await h.invoke({type:"ACTIVE_SYNC_NOW",tab_id:33,conversation_id:"chat-333"});
   assert.equal(r.ok,false);
   assert.equal(r.error,"chat_not_enabled");
+});
+
+test("existing ChatGPT tab without content receiver is bootstrapped only after explicit activation",async()=>{
+  const h=setup({missingReceiver:true,snapshotResponse:{snapshot:{
+    conversation_id:"chat-222",title:"ZFS Diagnose",generating:false,
+    messages:[{role:"user",message_id:"u",text:"NAS",complete:true}]
+  }}});
+  const result=await h.invoke({type:"ACTIVE_TOGGLE",tab_id:22,conversation_id:"chat-222"});
+  assert.equal(result.ok,true);
+  assert.equal(result.sync.status,"synced");
+  assert.equal(h.injections.length,1);
+  assert.equal(h.injections[0].target.tabId,22);
+  assert.deepEqual(Array.from(h.injections[0].files),["extractor.js","bridge.js"]);
+});
+test("nonactive chat can never trigger content script injection",async()=>{
+  const h=setup({missingReceiver:true});
+  const result=await h.invoke({type:"ACTIVE_SYNC_NOW",tab_id:33,conversation_id:"chat-333"});
+  assert.equal(result.ok,false);
+  assert.equal(h.injections.length,0);
 });
