@@ -85,6 +85,9 @@ def test_approval_enrolls_only_exact_current_task_run_url():
             assert monitor.list()==[]
             assert links.approve(task_id,expected_url=URL)==URL
             assert links.status(task_id)["approved"]
+            assert links.latest_approved_for_conversation(
+                chat["conversation_id"])["url"] == URL
+            assert links.latest_approved_for_conversation("another-chat") is None
             assert monitor.list()[0]["url"]==URL
             assert monitor.list()[0]["status"]=="PENDING"
         finally:
