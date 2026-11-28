@@ -5,7 +5,7 @@ const vm=require("node:vm");
 const path=require("node:path");
 const source=fs.readFileSync(path.join(__dirname,"../extension-active/background.js"),"utf8");
 
-function setup({serverExtensionId="a".repeat(32)}={}) {
+function setup({serverExtensionId="a".repeat(32),snapshotResponse=null}={}) {
   const listeners={},store={local:{bridgeToken:"x".repeat(64)},session:{}};
   const tabs=[
     {id:11,windowId:1,active:true,title:"Andere Seite",url:"https://example.org/"},
@@ -35,7 +35,7 @@ function setup({serverExtensionId="a".repeat(32)}={}) {
     tabs:{
       query:async()=>tabs,
       get:async id=>tabs.find(t=>t.id===id)||null,
-      sendMessage:async()=>null,
+      sendMessage:async()=>snapshotResponse,
       onRemoved:{addListener:f=>listeners.removed=f},
       onUpdated:{addListener:f=>listeners.updated=f}
     },
@@ -106,3 +106,36 @@ test("health pairing rejects worker configured for another extension", async()=>
   assert.equal(rejected.error,"worker_extension_id_mismatch");
 });
 
+
+test("activation diagnoses missing content receiver instead of reporting synced",async()=>{
+  const h=setup();
+  const result=await h.invoke({type:"ACTIVE_TOGGLE",tab_id:22,conversation_id:"chat-222"});
+  assert.equal(result.ok,true);
+  assert.equal(result.active,true);
+  assert.equal(result.sync.status,"no_snapshot");
+  const list=await h.invoke({type:"ACTIVE_GET"});
+  assert.equal(list.tabs[0].sync.status,"no_snapshot");
+  assert.equal(list.tabs[0].enabled,true);
+});
+
+test("explicit resync reports accepted snapshot and keeps tab binding",async()=>{
+  const h=setup({snapshotResponse:{snapshot:{
+    conversation_id:"chat-222",title:"ZFS Diagnose",generating:false,
+    messages:[{role:"user",message_id:"one",text:"Status NAS",complete:true}]
+  }}});
+  const start=await h.invoke({type:"ACTIVE_TOGGLE",tab_id:22,conversation_id:"chat-222"});
+  assert.equal(start.ok,true);
+  assert.equal(start.sync.status,"synced");
+  assert.equal(start.sync.messageCount,1);
+  const resync=await h.invoke({type:"ACTIVE_SYNC_NOW",tab_id:22,conversation_id:"chat-222"});
+  assert.equal(resync.ok,true);
+  assert.equal(resync.sync.status,"synced");
+  assert.ok(h.requests.some(x=>x.uri.endsWith("/v2/snapshot")));
+});
+
+test("sync cannot be requested for an unmonitored tab",async()=>{
+  const h=setup();
+  const r=await h.invoke({type:"ACTIVE_SYNC_NOW",tab_id:33,conversation_id:"chat-333"});
+  assert.equal(r.ok,false);
+  assert.equal(r.error,"chat_not_enabled");
+});
