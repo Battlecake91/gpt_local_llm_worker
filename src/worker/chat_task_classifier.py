@@ -192,6 +192,13 @@ class ChatTaskClassifier:
         url = data["github_run_url"]
         if url is not None and (not isinstance(url, str) or
                 action != "WAIT_GITHUB_ACTIONS" or url not in candidates):
-            raise ClassificationError("unverified_github_run_url")
+            # Ollama selected an unsupported URL, or supplied a link for an
+            # unrelated action. Preserve its valid classification, but never
+            # promote the unsupported URL to a task or a GitHub request.
+            url = None
+            if action == "WAIT_GITHUB_ACTIONS":
+                note = "GitHub-Run-URL vom Modell nicht belegt; Vorschlag verworfen."
+                reason = (reason.strip()[:max(0, 400 - len(note) - 1)] +
+                          " " + note).strip()
         return TaskDecision(action, title.strip(), reason.strip(),
                             profile["model"], truncated, url)
