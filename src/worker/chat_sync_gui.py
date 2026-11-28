@@ -18,6 +18,7 @@ from worker.chat_gui_pairing import (
 )
 from worker.chat_task_classifier import ChatTaskClassifier
 from worker.chat_tasks import ChatTaskEngine, ACTIONS_REQUIRING_USER
+from worker.github_run_monitor import GitHubMonitorError, GitHubRunMonitor
 
 
 def main():
@@ -39,7 +40,7 @@ def main():
         from PySide6.QtCore import Qt, QTimer
         from PySide6.QtGui import QFont
         from PySide6.QtWidgets import (
-            QApplication, QHBoxLayout, QLabel, QListWidget, QMainWindow,
+            QApplication, QHBoxLayout, QLabel, QLineEdit, QListWidget, QMainWindow,
             QPushButton, QSplitter, QStyle, QSystemTrayIcon,
             QTextEdit, QVBoxLayout, QWidget,
         )
@@ -56,6 +57,7 @@ def main():
     store = ChatStore(args.db)
     classifier = ChatTaskClassifier(args.ollama_profiles)
     tasks = ChatTaskEngine(store, classifier)
+    github_monitor = GitHubRunMonitor(store)
     api = create_app(store, token, args.extension_id)
     config = uvicorn.Config(api, host="127.0.0.1", port=args.port,
                             access_log=False, log_level="warning")
@@ -70,6 +72,7 @@ def main():
             self.resize(1400, 800)
             self.chats_data = []
             self.tasks_data = []
+            self.github_data = []
             self.setObjectName("chatTasksWindow")
 
             root = QWidget()
@@ -78,8 +81,8 @@ def main():
             layout.setContentsMargins(12, 12, 12, 12)
             layout.setSpacing(8)
 
-            banner = QLabel("Aktive Chats und Ollama-Aufgaben | "
-                            "Nur Vorschau. Kein GitHub-Polling, SSH oder Auto-Send.")
+            banner = QLabel("Aktive Chats, Ollama-Aufgaben und explizite GitHub-Run-Überwachung | "
+                            "Nur lesend. Kein SSH oder Auto-Send.")
             layout.addWidget(banner, 0)
             header = QHBoxLayout()
             self.status = QLabel(
@@ -127,6 +130,26 @@ def main():
             self.task_details.setFont(QFont("Consolas", 9))
             self.task_details.setMaximumHeight(220)
             tasks_layout.addWidget(self.task_details)
+            tasks_layout.addWidget(QLabel("GitHub Actions: Run-URL explizit hinzufügen"))
+            self.github_url = QLineEdit()
+            self.github_url.setPlaceholderText(
+                "https://github.com/OWNER/REPO/actions/runs/123456789")
+            tasks_layout.addWidget(self.github_url)
+            github_buttons = QHBoxLayout()
+            self.github_watch_button = QPushButton("Run überwachen")
+            self.github_watch_button.clicked.connect(self.watch_run)
+            github_buttons.addWidget(self.github_watch_button)
+            self.github_unwatch_button = QPushButton("Überwachung beenden")
+            self.github_unwatch_button.clicked.connect(self.unwatch_run)
+            github_buttons.addWidget(self.github_unwatch_button)
+            tasks_layout.addLayout(github_buttons)
+            self.github_runs = QListWidget()
+            self.github_runs.setMinimumHeight(110)
+            tasks_layout.addWidget(self.github_runs, 1)
+            self.github_message = QLabel(
+                "Ohne explizit eingetragene Run-URL erfolgt keine GitHub-Abfrage.")
+            self.github_message.setWordWrap(True)
+            tasks_layout.addWidget(self.github_message)
             splitter.addWidget(tasks_column)
             splitter.setSizes([300, 700, 400])
             layout.addWidget(splitter, 1)
@@ -215,6 +238,7 @@ def main():
                 if item.text() != display:
                     item.setText(display)
             self.render_task(self.task_list.currentRow())
+            self.render_github_runs()
             self.notify_user_tasks()
 
             try:
@@ -282,6 +306,64 @@ def main():
                     self.task_details.setTextCursor(cursor)
                 scroll.setValue(old_scroll)
 
+        def render_github_runs(self):
+            self.github_data = github_monitor.list()
+            wanted = [run["url"] for run in self.github_data]
+            old_urls = [
+                self.github_runs.item(i).data(Qt.UserRole)
+                for i in range(self.github_runs.count())
+            ]
+            old_selected = self.github_runs.currentItem()
+            selected_url = (old_selected.data(Qt.UserRole)
+                            if old_selected else None)
+            if wanted != old_urls:
+                self.github_runs.blockSignals(True)
+                self.github_runs.clear()
+                for run in self.github_data:
+                    self.github_runs.addItem("")
+                    self.github_runs.item(self.github_runs.count()-1).setData(
+                        Qt.UserRole, run["url"])
+                target = (wanted.index(selected_url)
+                          if selected_url in wanted else
+                          0 if wanted else -1)
+                self.github_runs.setCurrentRow(target)
+                self.github_runs.blockSignals(False)
+            for i, run in enumerate(self.github_data):
+                result = (run["conclusion"] or run["status"]).upper()
+                state = "Aktiv" if run["active"] else "Beendet"
+                message = (f'{result} | {state} | {run["name"] or "GitHub Actions"}'
+                           f'\\n{run["url"]}')
+                item = self.github_runs.item(i)
+                if item.text() != message:
+                    item.setText(message)
+            if self.tray is not None:
+                for run in self.github_data:
+                    if (run["status"] == "completed" and not run["notified"]):
+                        self.tray.showMessage(
+                            "GitHub Actions: " + (run["conclusion"] or "abgeschlossen"),
+                            run["name"] or run["url"],
+                            QSystemTrayIcon.Information, 8000)
+                        github_monitor.mark_notified(run["url"])
+
+        def watch_run(self):
+            try:
+                url = github_monitor.watch(self.github_url.text().strip())
+            except GitHubMonitorError as exc:
+                self.github_message.setText("Ungültiger GitHub-Run-Link: " + str(exc))
+                return
+            self.github_message.setText("Run wird lesend überwacht: " + url)
+            self.github_url.clear()
+            self.render_github_runs()
+
+        def unwatch_run(self):
+            item = self.github_runs.currentItem()
+            if item is None:
+                self.github_message.setText("Bitte einen Run auswählen.")
+                return
+            github_monitor.unwatch(item.data(Qt.UserRole))
+            self.github_message.setText("Überwachung beendet.")
+            self.render_github_runs()
+
         def analyze_selected(self):
             idx = self.chats.currentRow()
             if not 0 <= idx < len(self.chats_data):
@@ -308,6 +390,7 @@ def main():
         def closeEvent(self, event):
             self.timer.stop()
             tasks.shutdown()
+            github_monitor.shutdown()
             server.should_exit = True
             if self.tray:
                 self.tray.hide()
