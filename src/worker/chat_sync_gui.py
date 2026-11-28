@@ -22,6 +22,7 @@ from worker.chat_tasks import ChatTaskEngine, ACTIONS_REQUIRING_USER, identity
 from worker.github_run_monitor import GitHubMonitorError, GitHubRunMonitor, extract_run_urls, parse_run_url
 from worker.github_task_links import TaskRunLinks
 from worker.task_dashboard import task_view
+from worker.task_provenance import explain_chain
 
 
 def main():
@@ -133,7 +134,29 @@ def main():
             self.overview.setWordWrap(True)
             self.overview.setMinimumHeight(60)
             detail_layout.addWidget(self.overview)
-            detail_layout.addWidget(QLabel("NÄCHSTER SCHRITT"))
+            detail_layout.addWidget(QLabel("WOHER KOMMT DIESER STATUS?"))
+            self.provenance_rows = {}
+            for key, heading in (
+                ("source", "1  CHATGPT-QUELLE"),
+                ("analysis", "2  OLLAMA-ENTSCHEIDUNG"),
+                ("selection", "3  GITHUB-RUN-ZUORDNUNG"),
+                ("consent", "4  DEINE FREIGABE"),
+                ("outcome", "5  TATSÄCHLICHES ERGEBNIS"),
+            ):
+                stage = QLabel(heading)
+                stage.setWordWrap(True)
+                stage.setObjectName("provenance_" + key)
+                stage.setTextInteractionFlags(Qt.TextSelectableByMouse)
+                stage.setStyleSheet(
+                    "padding: 9px 12px; border-left: 3px solid palette(highlight); "
+                    "background: palette(alternate-base);")
+                detail_layout.addWidget(stage)
+                self.provenance_rows[key] = (heading, stage)
+            self.provenance_warning = QLabel("")
+            self.provenance_warning.setWordWrap(True)
+            self.provenance_warning.setVisible(False)
+            detail_layout.addWidget(self.provenance_warning)
+            detail_layout.addWidget(QLabel("WAS IST JETZT ZU TUN?"))
             self.next_action = QLabel("Keine Aktion erforderlich.")
             self.next_action.setWordWrap(True)
             self.next_action.setObjectName("nextAction")
@@ -159,10 +182,11 @@ def main():
             self.history_toggle.toggled.connect(self.on_history_toggled)
             self.toggle_section(self.history_toggle, False)
 
-            detail_layout.addWidget(QLabel("GITHUB-ACTIONS-STATUS"))
+            detail_layout.addWidget(QLabel("GITHUB-RUN / DIREKTER LINK"))
             self.proposed_run = QLabel("Kein GitHub-Workflow für diesen Chat.")
             self.proposed_run.setObjectName("workflowSummary")
             self.proposed_run.setWordWrap(True)
+            self.proposed_run.setTextInteractionFlags(Qt.TextSelectableByMouse)
             detail_layout.addWidget(self.proposed_run)
             self.last_run_summary = QLabel("")
             self.last_run_summary.setWordWrap(True)
@@ -441,6 +465,20 @@ def main():
                 self.messages.setPlainText(output)
                 scroll.setValue(pos)
 
+        def render_provenance(self, task, link):
+            selected = self.chats.currentRow()
+            chat = (self.chats_data[selected]
+                    if 0 <= selected < len(self.chats_data) else None)
+            messages = store.messages(chat["tab_id"]) if chat else []
+            trace = explain_chain(chat, task, messages, link)
+            for key, (heading, label) in self.provenance_rows.items():
+                display = heading + "\n" + trace[key]
+                if label.text() != display:
+                    label.setText(display)
+            warning = trace["warning"]
+            self.provenance_warning.setText("Quelle: " + warning if warning else "")
+            self.provenance_warning.setVisible(bool(warning))
+
         def render_task(self, index):
             if not 0 <= index < len(self.tasks_data):
                 if self.task_details.toPlainText():
@@ -454,6 +492,7 @@ def main():
                 self.approve_run.setText(empty["button"])
                 self.approve_run.setVisible(False)
                 self.open_run_button.setVisible(False)
+                self.render_provenance(None, None)
                 return
             row = self.tasks_data[index]
             link = run_links.status(row["task_id"])
@@ -465,6 +504,7 @@ def main():
             self.approve_run.setEnabled(state["can_approve"])
             self.approve_run.setVisible(state["can_approve"])
             self.open_run_button.setVisible(bool(state["url"]))
+            self.render_provenance(row, link)
             detail = (
                 "Status: " + row["status"] +
                 "\nAktion: " + (row["action"] or "-") +
