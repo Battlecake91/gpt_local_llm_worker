@@ -225,12 +225,15 @@ def main():
             self.timer = QTimer(self)
             self.timer.timeout.connect(self.refresh)
             self.timer.start(1500)
-            self.refresh()
+            # Avoid doing heavy database/UI work before window.show().
+            QTimer.singleShot(0, self.refresh)
 
         def toggle_section(self, section, checked):
             for child in section.findChildren(
                     QWidget, options=Qt.FindDirectChildrenOnly):
                 child.setVisible(checked)
+            if checked and section is self.chat_text_group:
+                self.render_messages(self.chats.currentRow())
 
         def refresh(self):
             tasks.tick()
@@ -276,14 +279,20 @@ def main():
                 task for task in tasks.ledger.list(visible)
                 if task["tab_id"] == selected_tab
             ]
-            active_chat_map = {
-                c["tab_id"]: c for c in self.chats_data if c["online"]
-            }
-            for task in self.tasks_data:
-                if task["action"] == "WAIT_GITHUB_ACTIONS" and task["status"] == "DONE":
-                    chat = active_chat_map.get(task["tab_id"])
-                    if chat is not None:
-                        run_links.propose(task, chat, store.messages(chat["tab_id"]))
+            if selected_chat is not None and selected_chat["online"] and not selected_chat["generating"]:
+                # Only the latest answer can be approved. Fetch the chat once,
+                # not once per historical task during every Qt refresh.
+                records = store.messages(selected_tab)
+                if records and records[-1]["role"] == "assistant" and records[-1]["complete"]:
+                    latest_task_id = identity(selected_chat["conversation_id"], records[-1])
+                    current_task = next((
+                        task for task in self.tasks_data
+                        if task["task_id"] == latest_task_id
+                        and task["action"] == "WAIT_GITHUB_ACTIONS"
+                        and task["status"] == "DONE"
+                    ), None)
+                    if current_task is not None:
+                        run_links.propose(current_task, selected_chat, records)
             desired_task_ids = [row["task_id"] for row in self.tasks_data]
             current_task_ids = [
                 self.task_list.item(i).data(Qt.UserRole)
@@ -377,6 +386,10 @@ def main():
                     info += " | Bei Bedarf 'Letzte Antwort jetzt analysieren' drücken."
             if self.chat_diagnostic.text() != info:
                 self.chat_diagnostic.setText(info)
+            if not self.chat_text_group.isChecked():
+                # QTextEdit.setPlainText() for a long ChatGPT history can block
+                # Qt for seconds; never populate a collapsed diagnostic view.
+                return
             scroll = self.messages.verticalScrollBar()
             pos = scroll.value()
             output = "\n\n".join(
