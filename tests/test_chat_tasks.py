@@ -245,6 +245,28 @@ def test_new_completed_answers_are_classified_once_and_tabs_independent():
                 engine.shutdown()
 
 
+def test_first_completed_answer_after_observed_generation_is_automatically_classified():
+    with tempfile.TemporaryDirectory() as folder:
+        root = Path(folder)
+        store = ChatStore(root / "db.sqlite3")
+        store.put(snapshot(suffix="2", complete=False, generating=True))
+        calls = []
+        with client_with_answer({
+            "action": "NO_ACTION", "title": "Fertig",
+            "reason": "Keine weitere Aufgabe"}, calls) as client:
+            engine = ChatTaskEngine(store, ChatTaskClassifier(profile(root), client))
+            try:
+                engine.tick()  # First ever observation occurs during generation.
+                assert engine.ledger.list() == []
+                store.put(snapshot(suffix="2", complete=True, generating=False))
+                engine.tick()
+                wait_for(lambda: engine.ledger.list() and
+                         engine.ledger.list()[0]["status"] == "DONE")
+                assert len(calls) == 1
+            finally:
+                engine.shutdown()
+
+
 def test_incomplete_and_generating_snapshots_never_enqueue():
     with tempfile.TemporaryDirectory() as folder:
         root=Path(folder)
