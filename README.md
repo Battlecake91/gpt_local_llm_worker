@@ -114,3 +114,22 @@ Kopiere `config/ollama-profiles.example.json` in ein lokales, zugriffsgeschützt
 
 Token-geschützte Endpunkte: `GET /api/bridge/v1/ollama/profiles`, `POST /api/bridge/v1/ollama/select` mit `{"name":"local"}`, `GET /api/bridge/v1/ollama/models` (Verbindungstest/Modellliste), `GET /api/bridge/v1/ollama/suggestions` (bis zu 50 aktuelle Vorschläge). Die Konfiguration wird pro Anfrage neu geladen; Profilwechsel erfordert keinen Worker-Neustart. Für die Folgephasen fehlen die Panel-Steuerung und automatische Risikofreigabe. Siehe `docs/work-in-progress/ollama-phase1-20261123.md`.
 
+
+## Neue aktive Chat-GUI mit Ollama-Aufgaben (Phase 2)
+
+Der **separate, in Brave live geprüfte** Pfad `extension-active/` → `src/worker/chat_sync.py` → `src/worker/chat_sync_gui.py` arbeitet unabhängig vom alten SSH-zentrierten `extension/`-Bridge-Protokoll.
+
+Auf `feature/ollama-task-classification-20261128` enthält die PySide6-GUI jetzt einen ausschließlich beratenden Ollama-Taskklassifikator und eine Aufgabenansicht. Ein neues abgeschlossenes ChatGPT-Turn wird zusammen mit dem bisher synchronisierten Gesprächskontext klassifiziert. Erkannte Fälle: `NO_ACTION`, `USER_INPUT_REQUIRED`, `WAIT_GITHUB_ACTIONS`, `REVIEW_COMMAND`. Auch `NO_ACTION` und Analysefehler bleiben nachvollziehbar gespeichert. Über **Letzte Antwort jetzt analysieren** lassen sich historische Antworten bewusst testen. Aus dem Modelloutput werden **keine Befehle, GitHub-Aktionen oder Rückmeldungen automatisch ausgeführt**.
+
+Unter Windows mit vorhandener neuer Erweiterung:
+
+```powershell
+git fetch origin
+git switch feature/ollama-task-classification-20261128
+git pull --ff-only
+py -m pip install -e ".[gui,test]"
+py -m worker.chat_sync_gui --extension-id 'DEINE_AKTUELLE_EXTENSION_ID'
+```
+
+Das lokale Ollama-Profil wird aus `%LOCALAPPDATA%\gpt-local-llm-worker\ollama-profiles.json` übernommen, alternativ über `--ollama-profiles` ausgewählt. Nach dem GUI-Neustart muss das neu erzeugte Bridge-Token im Popup der bereits installierten `extension-active` aktualisiert werden. Die bestehende Erweiterung muss für reine Python-Änderungen nicht erneut installiert werden. Siehe [Phase-2-WIP](docs/work-in-progress/ollama-chat-tasks-20261128.md). **Live-Abnahme auf Windows/Brave mit Ollama steht noch aus.**
+
