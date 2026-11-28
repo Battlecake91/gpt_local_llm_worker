@@ -128,8 +128,8 @@ git fetch origin
 git switch feature/ollama-task-classification-20261128
 git pull --ff-only
 py -m pip install -e ".[gui,test]"
-py -m worker.chat_sync_gui --extension-id 'DEINE_AKTUELLE_EXTENSION_ID'
+py -m worker.chat_sync_gui --extension-id 'DEINE_AKTUELLE_EXTENSION_ID' # nur einmal zur Speicherung der ID
 ```
 
-Das lokale Ollama-Profil wird aus `%LOCALAPPDATA%\gpt-local-llm-worker\ollama-profiles.json` übernommen, alternativ über `--ollama-profiles` ausgewählt. Nach dem GUI-Neustart muss das neu erzeugte Bridge-Token im Popup der bereits installierten `extension-active` aktualisiert werden. Die bestehende Erweiterung muss für reine Python-Änderungen nicht erneut installiert werden. Siehe [Phase-2-WIP](docs/work-in-progress/ollama-chat-tasks-20261128.md). **Live-Abnahme auf Windows/Brave mit Ollama steht noch aus.**
+Das lokale Ollama-Profil wird aus `%LOCALAPPDATA%\gpt-local-llm-worker\ollama-profiles.json` übernommen, alternativ über `--ollama-profiles` ausgewählt. Die Erweiterungs-ID und ein lokal zufällig generiertes Entwicklungstoken werden ab dem ersten Start dauerhaft unter `%LOCALAPPDATA%\\gpt-local-llm-worker\\bridge-credentials.json` gespeichert. **Einmalig** nach dem Update das neue Token aus der GUI in die bestehende Erweiterung übertragen. Anschließend genügt `py -m worker.chat_sync_gui` ganz ohne Parameter, Start-Popup oder erneutes Tokenkopieren. Ein ausdrücklich gewünschter Tokenwechsel erfolgt mit `--reset-bridge-token`; das lokal im Benutzerprofil gespeicherte Klartext-Token ist nur für den Entwicklungsbetrieb gedacht. Die bestehende Erweiterung muss für reine Python-Änderungen nicht erneut installiert werden. Siehe [Phase-2-WIP](docs/work-in-progress/ollama-chat-tasks-20261128.md). **Live-Abnahme auf Windows/Brave mit Ollama steht noch aus.**
 
