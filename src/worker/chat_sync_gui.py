@@ -22,7 +22,6 @@ from worker.chat_tasks import ChatTaskEngine, ACTIONS_REQUIRING_USER, identity
 from worker.github_run_monitor import GitHubMonitorError, GitHubRunMonitor, extract_run_urls, parse_run_url
 from worker.github_task_links import TaskRunLinks
 from worker.task_dashboard import task_view
-from worker.task_provenance import explain_chain
 
 
 def main():
@@ -73,12 +72,16 @@ def main():
     class Window(QMainWindow):
         def __init__(self):
             super().__init__()
-            self.setWindowTitle("GPT Local Worker | Arbeitsübersicht 2.0")
+            self.setWindowTitle("GPT Local Worker | Chat → Nachrichten → Aktionen 3.0")
             self.resize(1400, 800)
             self.chats_data = []
             self.tasks_data = []
             self.github_data = []
             self.all_chat_tasks = []
+            self.messages_data = []
+            self.selected_task = None
+            self.selected_message_key = None
+            self.selected_chat_identity = None
             self.setObjectName("chatTasksWindow")
 
             root = QWidget()
@@ -87,7 +90,7 @@ def main():
             layout.setContentsMargins(12, 12, 12, 12)
             layout.setSpacing(8)
 
-            banner = QLabel("GPT LOCAL WORKER   |   Arbeitsübersicht 2.0")
+            banner = QLabel("CHATS   →   NACHRICHTEN   →   ANALYSE & AKTIONEN   |   Version 3.0")
             banner.setStyleSheet("font-size: 18px; font-weight: 600; padding: 6px 0;")
             layout.addWidget(banner, 0)
             header = QHBoxLayout()
@@ -102,24 +105,38 @@ def main():
 
             splitter = QSplitter(Qt.Horizontal)
             splitter.setChildrenCollapsible(False)
+
+            # Column 1: an opted-in, online Brave chat.
             chat_column = QWidget()
             chat_layout = QVBoxLayout(chat_column)
             chat_layout.setContentsMargins(0, 0, 0, 0)
-            chat_layout.addWidget(QLabel("CHATS"))
+            chat_layout.addWidget(QLabel("1   CHATS"))
             self.chats = QListWidget()
             self.chats.setObjectName("activeChatList")
-            self.chats.currentRowChanged.connect(self.refresh)
+            self.chats.currentRowChanged.connect(self.on_chat_selected)
             chat_layout.addWidget(self.chats, 1)
-            self.analyze_button = QPushButton("Letzte Antwort neu analysieren")
-            self.analyze_button.clicked.connect(self.analyze_selected)
-            self.analyze_button.setEnabled(False)
-            chat_layout.addWidget(self.analyze_button)
-            self.chat_diagnostic = QLabel("Noch kein Chat ausgewählt.")
-            self.chat_diagnostic.setObjectName("chatDiagnostic")
-            self.chat_diagnostic.setWordWrap(True)
-            self.chat_diagnostic.setVisible(False)
             splitter.addWidget(chat_column)
 
+            # Column 2: every synchronized user and assistant message,
+            # including unclassified older messages and the full chosen text.
+            message_column = QWidget()
+            message_layout = QVBoxLayout(message_column)
+            message_layout.setContentsMargins(0, 0, 0, 0)
+            message_layout.addWidget(QLabel("2   NACHRICHTEN IM AUSGEWÄHLTEN CHAT"))
+            self.message_list = QListWidget()
+            self.message_list.setObjectName("chatMessageList")
+            self.message_list.currentRowChanged.connect(self.on_message_selected)
+            message_layout.addWidget(self.message_list, 2)
+            message_layout.addWidget(QLabel("INHALT DER AUSGEWÄHLTEN NACHRICHT"))
+            self.messages = QTextEdit()
+            self.messages.setObjectName("selectedMessageText")
+            self.messages.setReadOnly(True)
+            self.messages.setFont(QFont("Consolas", 10))
+            message_layout.addWidget(self.messages, 3)
+            splitter.addWidget(message_column)
+
+            # Column 3: only the task bound to the selected message. No
+            # competing global task list, historical task pile or raw chat.
             right_scroll = QScrollArea()
             right_scroll.setWidgetResizable(True)
             right_scroll.setFrameShape(QScrollArea.NoFrame)
@@ -127,109 +144,70 @@ def main():
             detail_layout = QVBoxLayout(detail_column)
             detail_layout.setContentsMargins(8, 0, 4, 8)
             detail_layout.setSpacing(10)
+            detail_layout.addWidget(QLabel("3   ANALYSE & MÖGLICHE AKTIONEN"))
+            self.message_reference = QLabel("Wähle links eine Nachricht aus.")
+            self.message_reference.setObjectName("selectedMessageReference")
+            self.message_reference.setWordWrap(True)
+            detail_layout.addWidget(self.message_reference)
 
-            detail_layout.addWidget(QLabel("AKTUELLER ARBEITSVORGANG"))
-            self.overview = QLabel("Chat auswählen, um die aktuelle Aufgabe zu sehen.")
+            self.overview = QLabel("Keine Nachricht ausgewählt.")
             self.overview.setObjectName("taskOverview")
             self.overview.setWordWrap(True)
-            self.overview.setMinimumHeight(60)
-            detail_layout.addWidget(self.overview)
-            detail_layout.addWidget(QLabel("WOHER KOMMT DIESER STATUS?"))
-            self.provenance_rows = {}
-            for key, heading in (
-                ("source", "1  CHATGPT-QUELLE"),
-                ("analysis", "2  OLLAMA-ENTSCHEIDUNG"),
-                ("selection", "3  GITHUB-RUN-ZUORDNUNG"),
-                ("consent", "4  DEINE FREIGABE"),
-                ("outcome", "5  TATSÄCHLICHES ERGEBNIS"),
-            ):
-                stage = QLabel(heading)
-                stage.setWordWrap(True)
-                stage.setObjectName("provenance_" + key)
-                stage.setTextInteractionFlags(Qt.TextSelectableByMouse)
-                stage.setStyleSheet(
-                    "padding: 9px 12px; border-left: 3px solid palette(highlight); "
-                    "background: palette(alternate-base);")
-                detail_layout.addWidget(stage)
-                self.provenance_rows[key] = (heading, stage)
-            self.provenance_warning = QLabel("")
-            self.provenance_warning.setWordWrap(True)
-            self.provenance_warning.setVisible(False)
-            detail_layout.addWidget(self.provenance_warning)
-            detail_layout.addWidget(QLabel("WAS IST JETZT ZU TUN?"))
-            self.next_action = QLabel("Keine Aktion erforderlich.")
-            self.next_action.setWordWrap(True)
-            self.next_action.setObjectName("nextAction")
-            self.next_action.setStyleSheet(
-                "QLabel#nextAction { padding: 10px; border: 1px solid palette(mid); "
-                "border-radius: 6px; }")
-            detail_layout.addWidget(self.next_action)
             self.overview.setStyleSheet(
                 "QLabel#taskOverview { padding: 12px; border: 1px solid "
                 "palette(mid); border-radius: 6px; background: "
                 "palette(alternate-base); font-size: 14px; font-weight: 600; }")
+            detail_layout.addWidget(self.overview)
+            self.analysis_explanation = QLabel("")
+            self.analysis_explanation.setObjectName("analysisExplanation")
+            self.analysis_explanation.setWordWrap(True)
+            self.analysis_explanation.setTextInteractionFlags(Qt.TextSelectableByMouse)
+            detail_layout.addWidget(self.analysis_explanation)
 
-            self.history_toggle = QGroupBox("Ältere Aufgaben dieses Chats anzeigen")
-            self.history_toggle.setCheckable(True)
-            self.history_toggle.setChecked(False)
-            history_layout = QVBoxLayout(self.history_toggle)
-            self.task_list = QListWidget()
-            self.task_list.setObjectName("chatTaskList")
-            self.task_list.setMaximumHeight(220)
-            self.task_list.currentRowChanged.connect(self.render_task)
-            history_layout.addWidget(self.task_list)
-            detail_layout.addWidget(self.history_toggle)
-            self.history_toggle.toggled.connect(self.on_history_toggled)
-            self.toggle_section(self.history_toggle, False)
+            detail_layout.addWidget(QLabel("MÖGLICHE NÄCHSTE AKTION"))
+            self.next_action = QLabel("Nachricht auswählen.")
+            self.next_action.setWordWrap(True)
+            self.next_action.setObjectName("nextAction")
+            detail_layout.addWidget(self.next_action)
 
-            detail_layout.addWidget(QLabel("GITHUB-RUN / DIREKTER LINK"))
-            self.proposed_run = QLabel("Kein GitHub-Workflow für diesen Chat.")
+            self.analyze_button = QPushButton("Diese letzte Assistentenantwort analysieren")
+            self.analyze_button.setObjectName("analyzeSelectedMessage")
+            self.analyze_button.clicked.connect(self.analyze_selected)
+            self.analyze_button.setEnabled(False)
+            detail_layout.addWidget(self.analyze_button)
+
+            self.github_heading = QLabel("GITHUB-ACTIONS-RUN DIESER NACHRICHT")
+            detail_layout.addWidget(self.github_heading)
+            self.proposed_run = QLabel("Kein GitHub-Run zugeordnet.")
             self.proposed_run.setObjectName("workflowSummary")
             self.proposed_run.setWordWrap(True)
             self.proposed_run.setTextInteractionFlags(Qt.TextSelectableByMouse)
             detail_layout.addWidget(self.proposed_run)
-            self.last_run_summary = QLabel("")
-            self.last_run_summary.setWordWrap(True)
-            self.last_run_summary.setObjectName("lastApprovedRun")
-            self.last_run_summary.setVisible(False)
-            detail_layout.addWidget(self.last_run_summary)
-            self.approve_run = QPushButton("Diesen Workflow überwachen")
-            self.approve_run.setEnabled(False)
+            self.approve_run = QPushButton("Diesen GitHub-Run überwachen")
             self.approve_run.clicked.connect(self.approve_selected_run)
+            self.approve_run.setVisible(False)
             detail_layout.addWidget(self.approve_run)
             self.open_run_button = QPushButton("Run auf GitHub öffnen")
             self.open_run_button.clicked.connect(self.open_selected_run)
             self.open_run_button.setVisible(False)
             detail_layout.addWidget(self.open_run_button)
 
-            self.technical_group = QGroupBox("Diagnose: Ollama, Chat-Sync und Fehlermeldungen")
+            self.technical_group = QGroupBox("Technische Diagnose")
             self.technical_group.setCheckable(True)
             self.technical_group.setChecked(False)
             technical_layout = QVBoxLayout(self.technical_group)
             self.task_details = QTextEdit()
             self.task_details.setReadOnly(True)
             self.task_details.setFont(QFont("Consolas", 9))
-            self.task_details.setMinimumHeight(120)
+            self.task_details.setMinimumHeight(110)
             technical_layout.addWidget(self.task_details)
-            technical_layout.addWidget(self.chat_diagnostic)
             detail_layout.addWidget(self.technical_group)
 
-            self.chat_text_group = QGroupBox("Vollständiger Chatverlauf")
-            self.chat_text_group.setCheckable(True)
-            self.chat_text_group.setChecked(False)
-            chat_text_layout = QVBoxLayout(self.chat_text_group)
-            self.messages = QTextEdit()
-            self.messages.setReadOnly(True)
-            self.messages.setFont(QFont("Consolas", 10))
-            self.messages.setMinimumHeight(220)
-            chat_text_layout.addWidget(self.messages)
-            detail_layout.addWidget(self.chat_text_group)
-
-            self.advanced_github = QGroupBox("Weitere GitHub-Runs manuell verwalten")
+            self.advanced_github = QGroupBox("GitHub-Runs manuell verwalten")
             self.advanced_github.setCheckable(True)
             self.advanced_github.setChecked(False)
             github_layout = QVBoxLayout(self.advanced_github)
-            github_layout.addWidget(QLabel("Zusätzlichen GitHub-Actions-Run eintragen"))
+            github_layout.addWidget(QLabel("Zusätzliche GitHub-Actions-Run-URL"))
             self.github_url = QLineEdit()
             self.github_url.setPlaceholderText(
                 "https://github.com/OWNER/REPO/actions/runs/123456789")
@@ -245,21 +223,17 @@ def main():
             self.github_runs = QListWidget()
             self.github_runs.setMinimumHeight(115)
             github_layout.addWidget(self.github_runs)
-            self.github_message = QLabel("Keine manuellen Eingaben erforderlich, wenn Ollama einen Run erkennt.")
+            self.github_message = QLabel("Manuelle Überwachung ist optional.")
             self.github_message.setWordWrap(True)
             github_layout.addWidget(self.github_message)
             detail_layout.addWidget(self.advanced_github)
             detail_layout.addStretch(1)
-
             right_scroll.setWidget(detail_column)
             splitter.addWidget(right_scroll)
-            splitter.setSizes([330, 990])
+            splitter.setSizes([275, 540, 575])
             layout.addWidget(splitter, 1)
 
-            # Collapsed sections consume just the header, leaving the task
-            # and its GitHub action visible without scrolling.
-            for group in (self.technical_group, self.chat_text_group,
-                          self.advanced_github):
+            for group in (self.technical_group, self.advanced_github):
                 group.toggled.connect(
                     lambda checked, section=group: self.toggle_section(section, checked))
                 self.toggle_section(group, False)
@@ -283,276 +257,203 @@ def main():
             for child in section.findChildren(
                     QWidget, options=Qt.FindDirectChildrenOnly):
                 child.setVisible(checked)
-            if checked and section is self.chat_text_group:
-                self.render_messages(self.chats.currentRow())
 
-        def on_history_toggled(self, checked):
-            self.toggle_section(self.history_toggle, checked)
+        def on_chat_selected(self, _index):
+            self.selected_chat_identity = None
+            self.selected_message_key = None
             self.refresh()
+
+        def on_message_selected(self, _index):
+            item = self.message_list.currentItem()
+            if item:
+                self.selected_message_key = item.data(Qt.UserRole)
+            self.render_selected()
 
         def refresh(self):
             tasks.tick()
             self.chats_data = sorted(store.list(), key=lambda chat: chat["tab_id"])
-            desired_chat_ids = [row["tab_id"] for row in self.chats_data]
-            current_chat_ids = [
-                self.chats.item(i).data(Qt.UserRole)
-                for i in range(self.chats.count())
-            ]
-            selected_chat = self.chats.currentItem()
-            selected_tab_id = (selected_chat.data(Qt.UserRole)
-                               if selected_chat else None)
-            if current_chat_ids != desired_chat_ids:
-                # Rebuild only when tabs genuinely appear/disappear/reorder.
-                # Rebuilding every 1.5s destroys text selection and list focus.
+            desired = [chat["tab_id"] for chat in self.chats_data]
+            present = [self.chats.item(i).data(Qt.UserRole)
+                       for i in range(self.chats.count())]
+            chosen_item = self.chats.currentItem()
+            chosen = chosen_item.data(Qt.UserRole) if chosen_item else None
+            if desired != present:
                 self.chats.blockSignals(True)
                 self.chats.clear()
                 for chat in self.chats_data:
-                    self.chats.addItem("")
+                    item = self.chats.addItem("")
                     self.chats.item(self.chats.count() - 1).setData(
                         Qt.UserRole, chat["tab_id"])
-                target = (desired_chat_ids.index(selected_tab_id)
-                          if selected_tab_id in desired_chat_ids
-                          else 0 if desired_chat_ids else -1)
-                self.chats.setCurrentRow(target)
+                self.chats.setCurrentRow(
+                    desired.index(chosen) if chosen in desired
+                    else 0 if desired else -1)
                 self.chats.blockSignals(False)
-            elif self.chats.currentRow() < 0 and self.chats.count():
+            elif self.chats.currentRow() < 0 and desired:
                 self.chats.setCurrentRow(0)
-            for index, chat in enumerate(self.chats_data):
-                state = "● LIVE" if chat["online"] else "○ Offline"
-                suffix = " | generiert" if chat["generating"] else ""
-                label = f'{state}{suffix} | Tab {chat["tab_id"]}\n{chat["title"][:85]}'
-                item = self.chats.item(index)
-                if item.text() != label:
-                    item.setText(label)
+            for i, chat in enumerate(self.chats_data):
+                label = (("● LIVE  " if chat["online"] else "○ OFFLINE  ") +
+                         chat["title"][:90])
+                if self.chats.item(i).text() != label:
+                    self.chats.item(i).setText(label)
             selected = self.chats.currentItem()
-            selected_tab = selected.data(Qt.UserRole) if selected else None
-            selected_chat = next(
-                (chat for chat in self.chats_data
-                 if chat["tab_id"] == selected_tab), None)
-            visible = {selected_chat["conversation_id"]} if selected_chat and selected_chat["online"] else set()
+            tab = selected.data(Qt.UserRole) if selected else None
+            chat = next((row for row in self.chats_data
+                         if row["tab_id"] == tab), None)
+            identity_key = ((chat["tab_id"], chat["conversation_id"])
+                            if chat else None)
+            changed_chat = identity_key != self.selected_chat_identity
+            if changed_chat:
+                self.selected_chat_identity = identity_key
+                self.selected_message_key = None
+
+            self.messages_data = store.messages(tab) if chat else []
             self.all_chat_tasks = [
-                task for task in tasks.ledger.list(visible)
-                if task["tab_id"] == selected_tab
+                task for task in tasks.ledger.list(
+                    {chat["conversation_id"]} if chat else set())
+                if chat and task["tab_id"] == tab
             ]
-            # TaskLedger.list() is ordered newest first. The default view
-            # shows one relevant task, never an unbounded pile of old results.
-            self.tasks_data = (self.all_chat_tasks
-                               if self.history_toggle.isChecked()
-                               else self.all_chat_tasks[:1])
-            if selected_chat is not None and selected_chat["online"] and not selected_chat["generating"]:
-                # Only the latest answer can be approved. Fetch the chat once,
-                # not once per historical task during every Qt refresh.
-                records = store.messages(selected_tab)
-                if records and records[-1]["role"] == "assistant" and records[-1]["complete"]:
-                    latest_task_id = identity(selected_chat["conversation_id"], records[-1])
-                    current_task = next((
-                        task for task in self.tasks_data
-                        if task["task_id"] == latest_task_id
-                        and task["action"] == "WAIT_GITHUB_ACTIONS"
-                        and task["status"] == "DONE"
-                    ), None)
-                    if current_task is not None:
-                        run_links.propose(current_task, selected_chat, records)
-            desired_task_ids = [row["task_id"] for row in self.tasks_data]
-            current_task_ids = [
-                self.task_list.item(i).data(Qt.UserRole)
-                for i in range(self.task_list.count())
-            ]
-            selected_task = self.task_list.currentItem()
-            selected_task_id = (selected_task.data(Qt.UserRole)
-                                if selected_task else None)
-            if current_task_ids != desired_task_ids:
-                self.task_list.blockSignals(True)
-                self.task_list.clear()
-                for row in self.tasks_data:
-                    self.task_list.addItem("")
-                    self.task_list.item(self.task_list.count() - 1).setData(
-                        Qt.UserRole, row["task_id"])
-                target = (desired_task_ids.index(selected_task_id)
-                          if selected_task_id in desired_task_ids
-                          else 0 if desired_task_ids else -1)
-                self.task_list.setCurrentRow(target)
-                self.task_list.blockSignals(False)
-            elif self.task_list.currentRow() < 0 and self.task_list.count():
-                self.task_list.setCurrentRow(0)
-            for index, task in enumerate(self.tasks_data):
-                label = task["title"] or "Analyse läuft"
-                state = {
-                    "QUEUED": "Vorgemerkt", "ANALYZING": "Analysiert gerade",
-                    "DONE": "Analysiert", "ERROR": "Fehler",
-                    "STALE": "Veraltet"
-                }.get(task["status"], task["status"])
-                display = f'{state}  |  {label[:100]}'
-                item = self.task_list.item(index)
-                if item.text() != display:
-                    item.setText(display)
-            self.render_task(self.task_list.currentRow())
-            if selected_chat and selected_chat["online"]:
-                self.render_recent_run(selected_chat["conversation_id"])
-            else:
-                self.last_run_summary.setVisible(False)
-            self.render_messages(self.chats.currentRow())
+            self.refresh_message_list(changed_chat)
+            # Proposals originate only from the latest completed response.
+            if (chat and chat["online"] and not chat["generating"]
+                    and self.messages_data):
+                last = self.messages_data[-1]
+                if last["role"] == "assistant" and last["complete"]:
+                    latest_id = identity(chat["conversation_id"], last)
+                    current = next((task for task in self.all_chat_tasks
+                                    if task["task_id"] == latest_id
+                                    and task["status"] == "DONE"
+                                    and task["action"] == "WAIT_GITHUB_ACTIONS"), None)
+                    if current:
+                        run_links.propose(current, chat, self.messages_data)
+            self.render_selected()
             self.render_github_runs()
             self.notify_user_tasks()
 
             try:
                 profile, _ = classifier.profiles.load()
-                model_line = (
-                    f'Ollama: {profile["name"]} | {profile["model"]} | '
-                    f'{profile["url"]} | Warteschlange: {tasks.jobs.qsize()}')
+                line = (f'Ollama: {profile["name"]} | {profile["model"]} | '
+                        f'{profile["url"]} | Warteschlange: {tasks.jobs.qsize()}')
             except Exception as exc:
-                model_line = (
-                    "Ollama-Profil: " + type(exc).__name__ +
-                    " (Konfiguration prüfen, Modellanalyse eventuell nicht verfügbar)")
-            if self.model_status.text() != model_line:
-                self.model_status.setText(model_line)
+                line = "Ollama-Konfiguration: " + type(exc).__name__
+            if self.model_status.text() != line:
+                self.model_status.setText(line)
 
-        def render_messages(self, index):
-            if not 0 <= index < len(self.chats_data):
+        def refresh_message_list(self, changed_chat=False):
+            keys = [(m["message_id"], m["sha256"]) for m in self.messages_data]
+            old_keys = [self.message_list.item(i).data(Qt.UserRole)
+                        for i in range(self.message_list.count())]
+            previous = self.selected_message_key
+            if keys != old_keys:
+                self.message_list.blockSignals(True)
+                self.message_list.clear()
+                for m in self.messages_data:
+                    preview = " ".join(m["text"].split())[:115] or "(leere Nachricht)"
+                    role = "CHATGPT" if m["role"] == "assistant" else "DU"
+                    progress = "" if m["complete"] else " | wird geschrieben"
+                    self.message_list.addItem(
+                        f'#{m["ordinal"] + 1}  {role}{progress}\n{preview}')
+                    self.message_list.item(self.message_list.count() - 1).setData(
+                        Qt.UserRole, (m["message_id"], m["sha256"]))
+                if not changed_chat and previous in keys:
+                    target = keys.index(previous)
+                else:
+                    target = len(keys) - 1
+                self.message_list.setCurrentRow(target)
+                self.message_list.blockSignals(False)
+            elif self.message_list.currentRow() < 0 and keys:
+                self.message_list.setCurrentRow(len(keys) - 1)
+            selected = self.message_list.currentItem()
+            self.selected_message_key = selected.data(Qt.UserRole) if selected else None
+
+        def selected_context(self):
+            item = self.chats.currentItem()
+            tab = item.data(Qt.UserRole) if item else None
+            chat = next((c for c in self.chats_data if c["tab_id"] == tab), None)
+            selected = self.message_list.currentRow()
+            message = (self.messages_data[selected]
+                       if 0 <= selected < len(self.messages_data) else None)
+            task = None
+            if chat and message and message["role"] == "assistant":
+                task_id = identity(chat["conversation_id"], message)
+                task = next((t for t in self.all_chat_tasks
+                             if t["task_id"] == task_id), None)
+            return chat, message, task
+
+        def render_selected(self):
+            chat, message, task = self.selected_context()
+            self.selected_task = task
+            if message is None:
+                self.message_reference.setText("Keine Nachricht ausgewählt.")
                 if self.messages.toPlainText():
                     self.messages.clear()
-                self.analyze_button.setEnabled(False)
-                self.chat_diagnostic.setText("Kein aktiver Chat ausgewählt.")
-                return
-            chat = self.chats_data[index]
-            records = store.messages(chat["tab_id"])
-            can_analyze = (
-                chat["online"] and bool(records) and
-                not chat["generating"] and records[-1]["role"] == "assistant"
-                and records[-1]["complete"])
-            self.analyze_button.setEnabled(can_analyze)
-            if chat["generating"]:
-                info = "Antwort wird noch generiert."
-            elif not can_analyze:
-                info = "Keine abgeschlossene Assistentenantwort zur Analyse."
             else:
-                from worker.chat_tasks import identity
-                current_id = identity(chat["conversation_id"], records[-1])
-                current_task = next(
-                    (task for task in self.tasks_data
-                     if task["task_id"] == current_id), None)
-                urls = sorted({
-                    url for record in records if record["role"] == "assistant"
-                    for url in extract_run_urls(record["text"])
-                })
-                if current_task:
-                    info = (
-                        "Klassifikation: " + current_task["status"] + " / " +
-                        (current_task["action"] or "-") +
-                        " | Ollama-Run: " +
-                        (current_task.get("github_run_url") or "keiner"))
-                    if current_task["status"] == "ERROR":
-                        info += " | Fehler: " + (current_task["reason"] or "-")
-                else:
-                    info = "Letzte Antwort noch nicht analysiert."
-                info += " | Run-Links: " + str(len(urls))
-                if not current_task or current_task["action"] != "WAIT_GITHUB_ACTIONS":
-                    info += " | Bei Bedarf 'Letzte Antwort jetzt analysieren' drücken."
-            if self.chat_diagnostic.text() != info:
-                self.chat_diagnostic.setText(info)
-            if not self.chat_text_group.isChecked():
-                # QTextEdit.setPlainText() for a long ChatGPT history can block
-                # Qt for seconds; never populate a collapsed diagnostic view.
-                return
-            scroll = self.messages.verticalScrollBar()
-            pos = scroll.value()
-            output = "\n\n".join(
-                f'===== {m["role"].upper()} #{m["ordinal"] + 1}' +
-                (" [noch nicht abgeschlossen]" if not m["complete"] else "") +
-                f' =====\n{m["text"]}'
-                for m in records)
-            if self.messages.toPlainText() != output:
-                self.messages.setPlainText(output)
-                scroll.setValue(pos)
+                role = "ChatGPT" if message["role"] == "assistant" else "Du"
+                self.message_reference.setText(
+                    f'Chat: {chat["title"]}  |  Nachricht #{message["ordinal"] + 1}'
+                    f'  |  Absender: {role}')
+                if self.messages.toPlainText() != message["text"]:
+                    self.messages.setPlainText(message["text"])
+            latest = bool(chat and message and self.messages_data
+                          and message == self.messages_data[-1])
+            analyze_ok = bool(latest and chat["online"] and not chat["generating"]
+                              and message["role"] == "assistant" and message["complete"])
+            self.analyze_button.setVisible(analyze_ok)
+            self.analyze_button.setEnabled(analyze_ok and
+                                           not (task and task["status"] in ("QUEUED", "ANALYZING")))
 
-        def render_provenance(self, task, link):
-            selected = self.chats.currentRow()
-            chat = (self.chats_data[selected]
-                    if 0 <= selected < len(self.chats_data) else None)
-            messages = store.messages(chat["tab_id"]) if chat else []
-            trace = explain_chain(chat, task, messages, link)
-            for key, (heading, label) in self.provenance_rows.items():
-                display = heading + "\n" + trace[key]
-                if label.text() != display:
-                    label.setText(display)
-            warning = trace["warning"]
-            self.provenance_warning.setText("Quelle: " + warning if warning else "")
-            self.provenance_warning.setVisible(bool(warning))
+            link = run_links.status(task["task_id"]) if task else None
+            if message is None:
+                headline, explanation, step = (
+                    "Keine Nachricht", "Wähle einen Chat und dann eine Nachricht.",
+                    "Keine Aktion erforderlich.")
+            elif message["role"] == "user":
+                headline, explanation, step = (
+                    "Benutzernachricht", "Benutzernachrichten werden nicht als Arbeitsauftrag klassifiziert.",
+                    "Wähle eine ChatGPT-Antwort, um deren Analyse zu sehen.")
+            elif not message["complete"]:
+                headline, explanation, step = (
+                    "ChatGPT schreibt noch", "Unvollständige Antworten werden nicht analysiert.",
+                    "Auf Abschluss der Antwort warten.")
+            elif not task:
+                headline, explanation, step = (
+                    "Noch keine Analyse für diese Antwort",
+                    "Ältere Antworten werden nicht rückwirkend automatisch analysiert.",
+                    "Wähle die neueste Antwort oder prüfe eine bereits analysierte Nachricht.")
+            else:
+                state = task_view(task, link)
+                headline = state["headline"]
+                explanation = (
+                    f'Ollama: {task["model"] or "Modell ausstehend"}\n'
+                    f'Klassifikation: {task["status"]} / {task["action"] or "-"}\n'
+                    f'Begründung: {task["reason"] or "-"}')
+                step = state["next_step"]
+            self.overview.setText(headline)
+            self.analysis_explanation.setText(explanation)
+            self.next_action.setText(step)
 
-        def render_task(self, index):
-            if not 0 <= index < len(self.tasks_data):
-                if self.task_details.toPlainText():
-                    self.task_details.clear()
-                self.proposed_run.setText("Kein GitHub-Workflow vorgeschlagen.")
-                empty = task_view(None, None)
-                self.overview.setText(empty["headline"] + "\n" + empty["description"])
-                self.next_action.setText(empty["next_step"])
-                self.proposed_run.setText(empty["workflow"])
-                self.approve_run.setEnabled(False)
-                self.approve_run.setText(empty["button"])
+            if task:
+                state = task_view(task, link)
+                self.proposed_run.setText(state["workflow"])
+                self.approve_run.setText(state["button"])
+                self.approve_run.setVisible(state["can_approve"] and analyze_ok)
+                self.open_run_button.setVisible(bool(state["url"]))
+                details = (
+                    f'Task-ID: {task["task_id"]}\n'
+                    f'Klassifikationsstatus: {task["status"]}\n'
+                    f'Modell: {task["model"] or "-"}\n'
+                    f'GitHub-Run: {task.get("github_run_url") or "-"}\n'
+                    'Hinweis: Klassifikation ist keine Ausführung.')
+            else:
+                self.proposed_run.setText("Für diese Nachricht kein GitHub-Run zugeordnet.")
                 self.approve_run.setVisible(False)
                 self.open_run_button.setVisible(False)
-                self.render_provenance(None, None)
-                return
-            row = self.tasks_data[index]
-            link = run_links.status(row["task_id"])
-            state = task_view(row, link)
-            self.overview.setText(state["headline"] + "\n" + state["description"])
-            self.next_action.setText(state["next_step"])
-            self.proposed_run.setText(state["workflow"])
-            self.approve_run.setText(state["button"])
-            self.approve_run.setEnabled(state["can_approve"])
-            self.approve_run.setVisible(state["can_approve"])
-            self.open_run_button.setVisible(bool(state["url"]))
-            self.render_provenance(row, link)
-            detail = (
-                "Status: " + row["status"] +
-                "\nAktion: " + (row["action"] or "-") +
-                "\nTitel: " + (row["title"] or "-") +
-                "\nBegründung: " + (row["reason"] or "-") +
-                "\nModell: " + (row["model"] or "-") +
-                "\nOllama GitHub-Run: " + (row.get("github_run_url") or "-") +
-                "\nKontext gekürzt: " + ("Ja" if row["context_truncated"] else "Nein") +
-                "\n\nHinweis: Nur Klassifikation. Es wird nichts ausgeführt.")
-            if self.task_details.toPlainText() != detail:
-                cursor = self.task_details.textCursor()
-                start, end = cursor.selectionStart(), cursor.selectionEnd()
-                scroll = self.task_details.verticalScrollBar()
-                old_scroll = scroll.value()
-                self.task_details.setPlainText(detail)
-                # Preserve an existing selection if the refreshed text still
-                # contains the same character offsets (e.g. minor status edit).
-                if start != end and end <= len(detail):
-                    cursor = self.task_details.textCursor()
-                    cursor.setPosition(start)
-                    from PySide6.QtGui import QTextCursor
-                    cursor.setPosition(end, QTextCursor.KeepAnchor)
-                    self.task_details.setTextCursor(cursor)
-                scroll.setValue(old_scroll)
-
-        def render_recent_run(self, conversation_id):
-            # Keep a verified, already-approved result visible even after
-            # subsequent ChatGPT answers create new Ollama task records.
-            current = (self.tasks_data[self.task_list.currentRow()]
-                       if 0 <= self.task_list.currentRow() < len(self.tasks_data)
-                       else None)
-            if current is not None and run_links.get(current["task_id"]):
-                self.last_run_summary.setVisible(False)
-                return
-            linked = run_links.latest_approved_for_conversation(conversation_id)
-            if not linked:
-                self.last_run_summary.setVisible(False)
-                return
-            run = linked["run"]
-            status = (run["conclusion"] or run["status"]).upper() if run else "NICHT ABGEFRAGT"
-            summary = (
-                "FRÜHERER VORGANG IN DIESEM CHAT (nicht die aktuelle Antwort)\n"
-                + "Damals freigegebener GitHub-Run: " + linked["url"]
-                + "\nTatsächlicher Monitorstatus: " + status
-            )
-            if self.last_run_summary.text() != summary:
-                self.last_run_summary.setText(summary)
-            self.last_run_summary.setVisible(True)
+                details = "Keine Klassifikation für diese Nachricht gespeichert."
+            if self.task_details.toPlainText() != details:
+                self.task_details.setPlainText(details)
+            self.github_heading.setVisible(bool(link))
+            self.proposed_run.setVisible(bool(link))
+            # Avoid old runs appearing as if they belong to an unrelated
+            # selected answer. Global run history stays in manual management.
 
         def render_github_runs(self):
             self.github_data = github_monitor.list()
@@ -594,11 +495,10 @@ def main():
                         github_monitor.mark_notified(run["url"])
 
         def open_selected_run(self):
-            current = self.task_list.currentRow()
-            if not 0 <= current < len(self.tasks_data):
+            if not self.selected_task:
                 return
-            link = run_links.get(self.tasks_data[current]["task_id"])
-            if link is None:
+            link = run_links.get(self.selected_task["task_id"])
+            if not link:
                 return
             try:
                 canonical = parse_run_url(link["url"]).url
@@ -607,22 +507,22 @@ def main():
             QDesktopServices.openUrl(QUrl(canonical))
 
         def approve_selected_run(self):
-            selected = self.task_list.currentRow()
-            if not 0 <= selected < len(self.tasks_data):
+            chat, message, task = self.selected_context()
+            if not (chat and message and task and message == self.messages_data[-1]
+                    and message["role"] == "assistant" and message["complete"]
+                    and chat["online"] and not chat["generating"]):
+                self.github_message.setText("Freigabe abgelehnt: Nachricht ist nicht die aktuelle abgeschlossene Antwort.")
                 return
-            task = self.tasks_data[selected]
             link = run_links.get(task["task_id"])
             if not link or link["approved"]:
                 return
             try:
-                url = run_links.approve(task["task_id"], expected_url=link["url"])
+                run_links.approve(task["task_id"], expected_url=link["url"])
             except GitHubMonitorError as exc:
                 self.github_message.setText("Freigabe abgelehnt: " + str(exc))
                 return
-            self.github_message.setText(
-                "GitHub-Run für die ausgewählte Chat-Aufgabe freigegeben: " + url)
-            self.render_task(selected)
-            self.render_github_runs()
+            self.github_message.setText("Überwachung für ausgewählte Nachricht freigegeben.")
+            self.refresh()
 
         def watch_run(self):
             try:
@@ -644,20 +544,20 @@ def main():
             self.render_github_runs()
 
         def analyze_selected(self):
-            idx = self.chats.currentRow()
-            if not 0 <= idx < len(self.chats_data):
+            chat, message, task = self.selected_context()
+            if not (chat and message and self.messages_data
+                    and message == self.messages_data[-1]
+                    and message["role"] == "assistant" and message["complete"]
+                    and chat["online"] and not chat["generating"]):
                 return
-            tab_id = self.chats_data[idx]["tab_id"]
-            accepted = tasks.enqueue(tab_id, manual=True)
-            if not accepted:
-                self.model_status.setText(
-                    "Letzte Antwort nicht abgeschlossen oder Analyse läuft bereits.")
+            if not tasks.enqueue(chat["tab_id"], manual=True):
+                self.model_status.setText("Analyse läuft bereits oder Antwort ist nicht abgeschlossen.")
             self.refresh()
 
         def notify_user_tasks(self):
             if self.tray is None:
                 return
-            for row in self.tasks_data:
+            for row in self.all_chat_tasks:
                 if (row["status"] == "DONE" and not row["notified"] and
                         row["action"] in ACTIONS_REQUIRING_USER):
                     self.tray.showMessage(
