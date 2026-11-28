@@ -1,8 +1,4 @@
-"""Exercise the real PySide6 GUI constructor in the headless CI environment.
-
-Previously the Python tests compiled all GUI code but did not instantiate
-Window, so constructor regressions could leave no window on Windows.
-"""
+"""Real Qt smoke test: chat -> selectable messages -> matching analysis/action."""
 from __future__ import annotations
 
 import os
@@ -14,7 +10,7 @@ from pathlib import Path
 import pytest
 
 
-def test_gui_window_is_constructed_and_visible(tmp_path):
+def test_gui_chat_message_analysis_navigation(tmp_path):
     pytest.importorskip("PySide6")
     hook_dir = tmp_path / "hook"
     hook_dir.mkdir()
@@ -29,51 +25,49 @@ def test_gui_window_is_constructed_and_visible(tmp_path):
             win = windows[0]
             self.processEvents()
             win.refresh()
-            if win.chats is None or win.overview is None or win.proposed_run is None:
-                raise RuntimeError("missing_primary_gui_widgets")
-            if win.chats.count() != 1 or win.task_list.count() != 1:
-                raise RuntimeError("populated_chat_not_rendered")
+            if win.chats.count() != 1 or win.message_list.count() != 4:
+                raise RuntimeError("chat_or_message_list_missing")
+            if win.message_list.currentRow() != 3:
+                raise RuntimeError("latest_message_not_selected_by_default")
             if "GitHub-Run wartet auf Freigabe" not in win.overview.text():
-                raise RuntimeError("main_view_does_not_show_actionable_workflow_state")
+                raise RuntimeError("latest_message_analysis_missing")
+            if "Der Workflow läuft" not in win.messages.toPlainText():
+                raise RuntimeError("selected_message_preview_missing")
             if not win.approve_run.isEnabled() or not win.approve_run.isVisible():
-                raise RuntimeError("missing_explicit_approval_control")
+                raise RuntimeError("message_specific_github_approval_missing")
             if not win.open_run_button.isVisible():
-                raise RuntimeError("missing_github_open_button")
-            if not win.next_action.text():
-                raise RuntimeError("next_action_missing")
-            trace = {key: label.text() for key, (_, label)
-                     in win.provenance_rows.items()}
-            if len(trace) != 5 or "Der Workflow läuft" not in trace["source"]:
-                raise RuntimeError("assistant_message_source_missing")
-            if "Ollama (mock-qwen)" not in trace["analysis"]:
-                raise RuntimeError("model_decision_not_shown")
-            if "46179364959" not in trace["selection"]:
-                raise RuntimeError("workflow_source_not_shown")
-            if "Noch keine Freigabe" not in trace["consent"]:
-                raise RuntimeError("consent_state_not_shown")
-            if "Kein durch diese Aufgabe" not in trace["outcome"]:
-                raise RuntimeError("unapproved_run_misrepresented")
-            if win.chats.currentRow() != 0:
-                raise RuntimeError("chat_selection_missing")
-            if win.history_toggle.isChecked():
-                raise RuntimeError("history_should_be_collapsed")
-            if len(win.all_chat_tasks) != 2 or win.task_list.count() != 1:
-                raise RuntimeError("latest_task_should_be_only_default")
-            win.history_toggle.setChecked(True)
+                raise RuntimeError("message_specific_github_url_missing")
+
+            # Selecting an unrelated user message must clear the result.
+            win.message_list.setCurrentRow(0)
             self.processEvents()
-            if win.task_list.count() != 2:
-                raise RuntimeError("history_does_not_reveal_old_tasks")
-            win.history_toggle.setChecked(False)
+            if win.selected_task is not None or win.approve_run.isVisible():
+                raise RuntimeError("stale_task_leaked_into_user_message")
+            if "Benutzernachricht" not in win.overview.text():
+                raise RuntimeError("user_message_not_distinguished")
+            if "Bitte prüfe" not in win.messages.toPlainText():
+                raise RuntimeError("wrong_user_message_preview")
+
+            # Earlier assistant response has its OWN persisted task.
+            win.message_list.setCurrentRow(1)
             self.processEvents()
-            if win.task_list.count() != 1:
-                raise RuntimeError("history_does_not_collapse")
-            if win.messages.toPlainText():
-                raise RuntimeError("collapsed_chat_eagerly_rendered")
-            win.chat_text_group.setChecked(True)
+            if "Alter CI-Workflow" not in win.analysis_explanation.text():
+                raise RuntimeError("historical_assistant_task_not_retrieved")
+            if win.approve_run.isVisible() or win.analyze_button.isVisible():
+                raise RuntimeError("historical_answer_must_not_receive_fresh_approval")
+
+            # Preserve manual message selection through background refresh.
+            win.refresh()
+            if win.message_list.currentRow() != 1:
+                raise RuntimeError("refresh_destroyed_message_selection")
+
+            win.message_list.setCurrentRow(3)
             self.processEvents()
-            if "46179364959" not in win.messages.toPlainText():
-                raise RuntimeError("expanded_chat_not_rendered")
-            print("GUI_SMOKE_VISIBLE", flush=True)
+            if not win.analyze_button.isVisible():
+                raise RuntimeError("latest_assistant_manual_analysis_missing")
+            if win.github_heading.isHidden():
+                raise RuntimeError("github_section_hidden_for_linked_task")
+            print("GUI_MESSAGE_NAVIGATION_OK", flush=True)
             return 0
 
         QApplication.exec = inspected_exec
@@ -81,11 +75,9 @@ def test_gui_window_is_constructed_and_visible(tmp_path):
     env = dict(os.environ)
     env["QT_QPA_PLATFORM"] = "offscreen"
     env["LOCALAPPDATA"] = str(tmp_path)
-    # sitecustomize is imported before -m worker.chat_sync_gui.
     source = str(Path(__file__).resolve().parents[1] / "src")
     env["PYTHONPATH"] = os.pathsep.join([str(hook_dir), source])
-    # Reproduce the user's actual case: the startup selection is populated,
-    # not an empty database with all lists initially blank.
+
     from worker.chat_sync import ChatStore, ChatSnapshot
     from worker.chat_tasks import TaskLedger, identity
     from worker.chat_task_classifier import TaskDecision
@@ -97,22 +89,22 @@ def test_gui_window_is_constructed_and_visible(tmp_path):
         "messages": [
             {"role": "user", "message_id": "user-1", "complete": True,
              "text": "Bitte prüfe den Run"},
+            {"role": "assistant", "message_id": "old-assistant",
+             "complete": True, "text": "Alter CI-Workflow"},
+            {"role": "user", "message_id": "user-2", "complete": True,
+             "text": "Was ist der Status?"},
             {"role": "assistant", "message_id": "assistant-1", "complete": True,
              "text": "Der Workflow läuft: https://github.com/"
                      "Battlecake91/gpt_local_llm_worker/actions/runs/46179364959"},
         ],
     }))
-    message = store.messages(42)[-1]
     ledger = TaskLedger(store)
-    older = {"message_id": "old-assistant", "sha256": "0" * 64}
+    older, latest = store.messages(42)[1], store.messages(42)[-1]
     assert ledger.begin(42, "chat-live", older)
     ledger.update(identity("chat-live", older), "DONE", TaskDecision(
-        "WAIT_GITHUB_ACTIONS", "Alter CI-Workflow", "Historischer Eintrag",
-        "mock-qwen", False, None
-    ))
-    assert ledger.begin(42, "chat-live", message)
-    task_id = identity("chat-live", message)
-    ledger.update(task_id, "DONE", TaskDecision(
+        "NO_ACTION", "Alter CI-Workflow", "Nur Hinweis", "mock-qwen", False))
+    assert ledger.begin(42, "chat-live", latest)
+    ledger.update(identity("chat-live", latest), "DONE", TaskDecision(
         "WAIT_GITHUB_ACTIONS", "GitHub Workflow überwachen", "Noch offen",
         "mock-qwen", False,
         "https://github.com/Battlecake91/gpt_local_llm_worker/actions/runs/46179364959"
@@ -127,6 +119,6 @@ def test_gui_window_is_constructed_and_visible(tmp_path):
         "--port", "0",
     ]
     result = subprocess.run(command, env=env, capture_output=True, text=True,
-                            timeout=20)
+                            timeout=25)
     assert result.returncode == 0, result.stdout + "\n" + result.stderr
-    assert "GUI_SMOKE_VISIBLE" in result.stdout
+    assert "GUI_MESSAGE_NAVIGATION_OK" in result.stdout
