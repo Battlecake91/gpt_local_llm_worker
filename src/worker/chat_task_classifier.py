@@ -148,12 +148,9 @@ class ChatTaskClassifier:
                 "action": {"type": "string", "enum": sorted(ACTIONS)},
                 "title": {"type": "string", "maxLength": 100},
                 "reason": {"type": "string", "maxLength": 400},
-                "github_run_url": {
-                    "anyOf": [
-                        {"type": "string", "enum": candidates} if candidates else {"type": "null"},
-                        {"type": "null"},
-                    ] if candidates else [{"type": "null"}],
-                },
+                # Plain nullable schema is more compatible with Ollama's
+                # structured output. Candidate membership is validated in Python.
+                "github_run_url": {"type": ["string", "null"]},
             },
         }
         payload = {
