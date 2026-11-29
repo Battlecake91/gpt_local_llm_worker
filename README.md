@@ -248,3 +248,24 @@ py -m worker.chat_sync_gui
 ```
 
 Im Fenstertitel steht zur eindeutigen Kontrolle **Chat → Nachrichten → Aktionen 3.0**. Die bisherige GitHub-Überwachung läuft weiter; keine SSH-Ausführung und kein automatisches Browser-Senden. Siehe [WIP-Dokumentation](docs/work-in-progress/chat-message-actions-gui-20261129.md).
+
+## GUI 3.1 mit strukturierten Aufgaben und manuellem Rückkanal
+
+Der Branch `feature/structured-chat-actions-20261130` erweitert die dreispaltige GUI. **Ausgewählte ChatGPT-Antwort analysieren** funktioniert auch bei älteren, abgeschlossenen Antworten. Neue Abschlüsse werden nach beobachteter Generierung automatisch analysiert. Erkannte Befehle erscheinen vollständig mit Shell-Typ, Ziel und Risiko. Für die Zielzuordnung kann die GUI über `--targets ABSOLUTER_PFAD_ZUR_VORHANDENEN_TARGETS_JSON` die bestehende lokale SSH-Allowlist lesen. Ohne diese Option bleiben SSH-Ziele ungeklärt. Der Worker führt die angezeigten Befehle nicht aus.
+
+### Windows und Brave einrichten
+
+1. GUI schließen, den Feature-Branch auschecken, mit `py -m pip install -e ".[gui]"` installieren und `py -m worker.chat_sync_gui` starten. Die vorhandene lokale Bridge-Konfiguration und SQLite-Datei werden weiterverwendet. Für den ersten Start ohne bestehende Paarung die Erweiterungs-ID mit `--extension-id` angeben und das Bridge-Token aus der GUI einmal in Brave speichern.
+2. Unter `brave://extensions` die ausgepackte Erweiterung aus `extension-active/` neu laden oder über **Entpackte Erweiterung laden** hinzufügen. Der Pfad ist vom älteren Verzeichnis `extension/` getrennt. Bei abweichender Erweiterungs-ID die GUI mit der neuen ID starten und die Paarung prüfen.
+3. In einem geöffneten Test-Chat die Erweiterung öffnen, den genauen Tab auswählen und **Aktivieren** anklicken. Bestehende Nachrichten werden angezeigt. Ein Reload der Erweiterung erfordert erneutes Aktivieren der gewünschten Tabs.
+
+### Manueller Integrationstest
+
+1. **Befehl.** Im synchronisierten Test-Chat eine PowerShell-Diagnose wie `Get-Service | Where-Object Status -eq Running` und einen Bash-Block mit `uptime`, `free -h` und `systemctl status jellyfin` anfordern. In der GUI die vollständigen Originalblöcke in ihrer Reihenfolge sowie Shell-Typ, Risiko und den Hinweis zur fehlenden Ausführung prüfen. Mit konfigurierter Allowlist zusätzlich den Alias und mit einem fremden SSH-Ziel **ungeklärt** prüfen. Keine Befehle am Ziel ausführen.
+2. **GitHub.** ChatGPT um die Überwachung eines realen Test-Runs mit Link bitten. Den erkannten Link prüfen und erst dann **Diesen GitHub-Run überwachen** anklicken. Nach Abschluss den API-Status, die Run-Übersicht und die lokale Benachrichtigung samt Chat- und Nachrichtenbezug prüfen. Ein Neustart soll eine bereits beanspruchte Benachrichtigung nicht wiederholen. Für private Runs braucht der Worker einen lokal verfügbaren `GITHUB_TOKEN` mit Leserechten.
+3. **Zwischenstand und Eingabe.** Eine Antwort testen, nach der ChatGPT mit den vorhandenen Informationen weiterarbeiten kann. Danach eine Antwort mit konkret fehlender Freigabe oder Information testen. Die GUI soll im ersten Fall die Fortsetzung anbieten und im zweiten Fall die benötigte Eingabe benennen.
+4. **Rückkanal.** Zwei Test-Chats synchronisieren. In der GUI eine Nachricht aus Chat A auswählen und mit **Nachricht an diesen Chat entwerfen** den Text „Manueller Rückkanaltest“ speichern. Im Brave-Popup Chat A wählen, **Worker-Entwurf anzeigen** öffnen, Tab, Chat-ID und Text prüfen und den Text bei Bedarf ändern. Erst **Senden bestätigen** löst den Versuch aus. Ein neuer passender Benutzerbeitrag soll genau in A erscheinen und der Worker soll ihn als bestätigt anzeigen. Mit einem zweiten Entwurf Reload, Chatwechsel, Abbruch und einen gefüllten Composer prüfen. Bei unklarem Ergebnis den Ziel-Chat vor einem neuen Entwurf prüfen.
+
+Die Abschluss- und Versandprüfung verwenden ChatGPT-DOM-Signale. Die lokale Bestätigung bedeutet, dass ein neuer passender Beitrag im Ziel-Chat sichtbar wurde. Hinweise erscheinen je nach Systemtray auch in der Statusleiste. Die Run-Übersicht zeigt gespeicherte Ergebnisse samt Link zur GitHub-Seite.
+
+Zum Rollback die GUI schließen, die Erweiterung deaktivieren, auf `feature/gui-readability-polish-20261129` wechseln, `extension-active/` neu laden und die GUI wieder starten. Neue Outbox-Datensätze bleiben in SQLite für diese Version gespeichert. Einen offenen Entwurf bei Bedarf vor dem Wechsel verwerfen.

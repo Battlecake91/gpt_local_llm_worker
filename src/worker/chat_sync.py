@@ -1,22 +1,20 @@
-"""Loopback-only snapshot intake for explicitly enabled, open ChatGPT tabs.
-
-Observation only. No LLM decisions, SSH, browser send, or autonomous actions.
-"""
+"""Loopback snapshot intake and manual draft transport for opted-in ChatGPT tabs."""
 from __future__ import annotations
 
 import hashlib
 import hmac
-import json
 import re
 import sqlite3
 import threading
 import time
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
+from worker.chat_outbound import ChatOutbox, DraftClaim, DraftReceipt, OutboxError
 
 MAX_MESSAGES = 500
 MAX_TEXT = 256_000
@@ -37,14 +35,17 @@ class ChatSnapshot(BaseModel):
     title: str = Field(max_length=200)
     generating: bool
     messages: list[ChatMessage] = Field(max_length=MAX_MESSAGES)
+    completed_message_id: str | None = Field(default=None, max_length=512)
+    document_nonce: str | None = Field(default=None, pattern=r"^[a-f0-9-]{36}$")
 
 
 class ChatStore:
     def __init__(self, path: Path):
         self.path = path
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
             db.execute("""CREATE TABLE IF NOT EXISTS chats (
                 tab_id INTEGER PRIMARY KEY,
                 conversation_id TEXT NOT NULL,
@@ -62,9 +63,20 @@ class ChatStore:
                 sha256 TEXT NOT NULL,
                 PRIMARY KEY(tab_id, ordinal)
             )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS chat_completions (
+                tab_id INTEGER NOT NULL, conversation_id TEXT NOT NULL,
+                message_id TEXT NOT NULL, sha256 TEXT NOT NULL,
+                PRIMARY KEY(tab_id, conversation_id, message_id, sha256)
+            )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS chat_tab_documents (
+                tab_id INTEGER PRIMARY KEY, nonce TEXT NOT NULL
+            )""")
+        self.outbox = ChatOutbox(self)
 
+    @contextmanager
     def connect(self):
-        return sqlite3.connect(self.path, timeout=5)
+        with closing(sqlite3.connect(self.path, timeout=5)) as db, db:
+            yield db
 
     def put(self, snapshot: ChatSnapshot):
         if sum(len(m.text) for m in snapshot.messages) > MAX_TOTAL:
@@ -74,6 +86,18 @@ class ChatStore:
         ids = [m.message_id for m in snapshot.messages]
         if len(ids) != len(set(ids)):
             raise ValueError("duplicate_message_id")
+        completion = snapshot.messages[-1] if snapshot.messages else None
+        if snapshot.completed_message_id is not None and (
+            snapshot.generating or completion is None or
+            completion.message_id != snapshot.completed_message_id or
+            completion.role != "assistant" or not completion.complete or not completion.text.strip()
+        ):
+            raise ValueError("invalid_completion")
+        rows = [
+            (snapshot.tab_id, i, m.message_id, m.role, m.text,
+             int(m.complete), hashlib.sha256(m.text.encode("utf-8")).hexdigest())
+            for i, m in enumerate(snapshot.messages)
+        ]
         with self.lock, self.connect() as db:
             db.execute("""INSERT INTO chats VALUES (?,?,?,?,?)
                 ON CONFLICT(tab_id) DO UPDATE SET
@@ -83,17 +107,44 @@ class ChatStore:
                 updated_at=excluded.updated_at""",
                 (snapshot.tab_id, snapshot.conversation_id,
                  snapshot.title, int(snapshot.generating), time.time()))
+            if snapshot.document_nonce is not None:
+                db.execute("""INSERT INTO chat_tab_documents VALUES (?,?)
+                    ON CONFLICT(tab_id) DO UPDATE SET nonce=excluded.nonce""",
+                    (snapshot.tab_id, snapshot.document_nonce))
+            else:
+                db.execute("DELETE FROM chat_tab_documents WHERE tab_id=?", (snapshot.tab_id,))
             db.execute("DELETE FROM messages WHERE tab_id=?", (snapshot.tab_id,))
-            db.executemany("INSERT INTO messages VALUES (?,?,?,?,?,?,?)", [
-                (snapshot.tab_id, i, m.message_id, m.role, m.text,
-                 int(m.complete), hashlib.sha256(m.text.encode("utf-8")).hexdigest())
-                for i, m in enumerate(snapshot.messages)
-            ])
+            db.executemany("INSERT INTO messages VALUES (?,?,?,?,?,?,?)", rows)
+            if snapshot.completed_message_id is not None:
+                db.execute("INSERT OR IGNORE INTO chat_completions VALUES (?,?,?,?)",
+                           (snapshot.tab_id, snapshot.conversation_id,
+                            snapshot.completed_message_id, rows[-1][-1]))
 
-    def remove(self, tab_id: int):
+    def completions(self):
+        with self.connect() as db:
+            return db.execute("SELECT * FROM chat_completions ORDER BY rowid LIMIT 100").fetchall()
+
+    def acknowledge_completion(self, event):
+        with self.connect() as db:
+            db.execute("""DELETE FROM chat_completions WHERE tab_id=? AND conversation_id=?
+                       AND message_id=? AND sha256=?""", event)
+
+    def remove(self, tab_id: int, conversation_id: str | None = None):
         with self.lock, self.connect() as db:
-            db.execute("DELETE FROM messages WHERE tab_id=?", (tab_id,))
-            db.execute("DELETE FROM chats WHERE tab_id=?", (tab_id,))
+            db.execute("BEGIN IMMEDIATE")
+            if conversation_id is not None and not db.execute(
+                    "SELECT 1 FROM chats WHERE tab_id=? AND conversation_id=?",
+                    (tab_id, conversation_id)).fetchone():
+                return
+            self.remove_tab(db, tab_id)
+
+    @staticmethod
+    def remove_tab(db, tab_id: int):
+        db.execute("""UPDATE chat_outbound SET status='FAILED', error='tab_closed_or_changed'
+                    WHERE tab_id=? AND status='AWAITING_APPROVAL'""", (tab_id,))
+        db.execute("DELETE FROM chat_tab_documents WHERE tab_id=?", (tab_id,))
+        db.execute("DELETE FROM messages WHERE tab_id=?", (tab_id,))
+        db.execute("DELETE FROM chats WHERE tab_id=?", (tab_id,))
 
     def list(self):
         now = time.time()
@@ -103,8 +154,7 @@ class ChatStore:
             old = [row[0] for row in db.execute(
                 "SELECT tab_id FROM chats WHERE updated_at < ?", (now - 240,))]
             for tab_id in old:
-                db.execute("DELETE FROM messages WHERE tab_id=?", (tab_id,))
-                db.execute("DELETE FROM chats WHERE tab_id=?", (tab_id,))
+                self.remove_tab(db, tab_id)
             rows = db.execute(
                 "SELECT tab_id,conversation_id,title,generating,updated_at "
                 "FROM chats ORDER BY updated_at DESC").fetchall()
@@ -114,8 +164,16 @@ class ChatStore:
                      "last_seen_seconds": round(max(0, now-r[4]), 1)}
                     for r in rows]
 
-    def messages(self, tab_id: int):
+    def messages(self, tab_id: int, *, conversation_id: str | None = None,
+                 online: bool = False):
         with self.lock, self.connect() as db:
+            db.execute("BEGIN")
+            if conversation_id is not None:
+                chat = db.execute("SELECT conversation_id,updated_at FROM chats WHERE tab_id=?",
+                                  (tab_id,)).fetchone()
+                if (not chat or chat[0] != conversation_id or
+                        (online and time.time() - chat[1] > STALE_SECONDS)):
+                    return []
             rows = db.execute(
                 "SELECT ordinal,message_id,role,text,complete,sha256 "
                 "FROM messages WHERE tab_id=? ORDER BY ordinal", (tab_id,)).fetchall()
@@ -156,15 +214,45 @@ def create_app(store: ChatStore, token: str, extension_id: str) -> FastAPI:
         return {"ok": True}
 
     @app.delete("/v2/tabs/{tab_id}")
-    def remove(tab_id: int, authorization: str | None = Header(default=None)):
+    def remove(tab_id: int, conversation_id: str | None = None,
+               authorization: str | None = Header(default=None)):
         authenticate(authorization)
-        store.remove(tab_id)
+        store.remove(tab_id, conversation_id)
         return {"ok": True}
 
     @app.get("/v2/health")
     def health(authorization: str | None = Header(default=None)):
         authenticate(authorization)
         return {"ok": True, "extension_id": extension_id}
+
+    @app.get("/v2/outbound/{tab_id}/{conversation_id}")
+    def outbound(tab_id: int, conversation_id: str, authorization: str | None = Header(default=None)):
+        authenticate(authorization)
+        return {"draft": store.outbox.pending(tab_id, conversation_id)}
+
+    @app.post("/v2/outbound/{job_id}/claim")
+    def claim(job_id: str, body: DraftClaim, authorization: str | None = Header(default=None)):
+        authenticate(authorization)
+        try:
+            if token in body.text:
+                raise OutboxError("possible_secret")
+            return store.outbox.claim(job_id, body)
+        except OutboxError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @app.post("/v2/outbound/{job_id}/receipt")
+    def receipt(job_id: str, body: DraftReceipt, authorization: str | None = Header(default=None)):
+        authenticate(authorization)
+        if not store.outbox.finish(job_id, body):
+            raise HTTPException(status_code=409, detail="receipt_not_current")
+        return {"ok": True}
+
+    @app.post("/v2/outbound/{job_id}/cancel")
+    def cancel(job_id: str, authorization: str | None = Header(default=None)):
+        authenticate(authorization)
+        if not store.outbox.cancel(job_id):
+            raise HTTPException(status_code=409, detail="draft_not_current")
+        return {"ok": True}
 
     # Explicit extension authorization header triggers a CORS preflight.
     # Wrap the origin-checking middleware so OPTIONS can be answered safely.

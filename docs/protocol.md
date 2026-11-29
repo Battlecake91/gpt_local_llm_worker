@@ -59,3 +59,14 @@ Die Brave-Erweiterung kann einen gerenderten JSON-Codeblock als `\`\`\` ... \`\`
 
 Optionales `--ollama-profiles` aktiviert die Erkennung von `bash`, `sh`, `shell` und `console`-Fences, unbeschrifteten Fences und ausdrücklich mit `$ ` markierten Terminalzeilen in gewöhnlichen Assistant-Antworten. Ollama liefert **intern** `actionable`, `commands`, `host`, `risk`, `reason`. Der Worker akzeptiert nur komplette unveränderte Fences und allowlistete Host-Aliase. Die validierten Befehle werden danach in das **bestehende** `kind:"ssh_batch"`-Schema für ein unveränderliches LIVE-Proposal überführt. Kein JSON ist mehr auf ChatGPT-Seite nötig, wenn dieser Modus aktiviert ist. Legacy-JSON ohne Ollama bleibt für Kompatibilität erhalten. Eine Modellklassifikation ist niemals eine Freigabe. Die erweiterte Erkennung freistehender Shellzeilen und automatische Verarbeitung mehrerer einzelner Befehle je Block sind noch offen.
 
+## Aktive Chat-Bridge und manuelle Entwürfe
+
+Der separate Loopback-Pfad `/v2` authentifiziert jede Anfrage per Bearer-Token. `POST /v2/snapshot` enthält weiterhin Tab, Konversation, Generierungsstatus und geordnete Nachrichten. Zwei optionale Felder erweitern das Schema.
+
+- `document_nonce` bezeichnet das konkrete Browserdokument und ändert sich bei Reload oder Navigation. Sie dient der Bindung eines GUI-Entwurfs.
+- `completed_message_id` bezeichnet genau den letzten abgeschlossenen Assistentenbeitrag des Snapshots. Ohne diesen beobachteten Marker entsteht kein automatischer Analyseauftrag. Wiederholungen werden über Konversation, Nachrichten-ID und Digest derselben Fassung dedupliziert.
+
+Die Ollama-Kategorien sind `NO_ACTION`, `REVIEW_COMMAND`, `WAIT_GITHUB_ACTIONS`, `CONTINUE_REQUIRED`, `USER_INPUT_REQUIRED` und `ERROR`. Der Worker speichert `QUEUED`, `ANALYZING`, `DONE`, `ERROR` und `STALE` separat als Analysezustände. `DONE` bezeichnet eine gespeicherte Analyse. GitHub-Ergebnisse stammen aus der geprüften API-Antwort.
+
+Ein in Qt angelegter Entwurf startet in `AWAITING_APPROVAL`. `GET /v2/outbound/{tab_id}/{conversation_id}` liefert die Vorschau. Nach Klick im Erweiterungs-Popup übernimmt `POST /v2/outbound/{job_id}/claim` den im Popup geprüften Text einmalig und persistiert `SENDING`. Der Claim ist an Tab, Konversation und Dokument gebunden und liefert eine Claim-ID sowie die Ursprungsnachricht und ihren Digest. `POST /v2/outbound/{job_id}/receipt` akzeptiert für diese Claim-ID genau einen Abschluss. `SENT` verlangt die ID eines neu sichtbaren passenden Benutzerbeitrags. `FAILED` trägt einen begrenzten Fehlercode. Ausbleibende Receipts enden nach 60 Sekunden mit `delivery_uncertain`. `POST /v2/outbound/{job_id}/cancel` oder die lokale GUI können vor dem Claim `CANCELLED` setzen. Ein Browser-Klick allein gilt nicht als Beleg für die Zustellung.
+

@@ -6,17 +6,22 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
 
-from worker.ollama_analysis import ProfileStore
+from worker.ollama_analysis import AnalysisError, ProfileStore, command_sources, match_commands
+from worker.command_review import CommandReview, review, target_for
 from worker.github_run_monitor import extract_run_urls, parse_run_url, GitHubMonitorError
 
 ACTIONS = frozenset({
-    "NO_ACTION", "USER_INPUT_REQUIRED", "WAIT_GITHUB_ACTIONS", "REVIEW_COMMAND"
+    "NO_ACTION", "USER_INPUT_REQUIRED", "WAIT_GITHUB_ACTIONS", "REVIEW_COMMAND",
+    "CONTINUE_REQUIRED", "ERROR",
 })
+DETAIL_FIELDS = {"summary": 500, "required_input": 500, "suggested_next_step": 500}
+RISKS = ("LOW", "MEDIUM", "HIGH", "UNKNOWN")
 MAX_CONTEXT = 90000
 MAX_LAST_ANSWER = MAX_CONTEXT
 
@@ -33,6 +38,13 @@ class TaskDecision:
     model: str
     context_truncated: bool
     github_run_url: str | None = None
+    summary: str | None = None
+    required_input: str | None = None
+    suggested_next_step: str | None = None
+    commands: tuple[CommandReview, ...] = ()
+    target: str | None = None
+    requires_user_approval: bool = False
+    run_resolution: str | None = None
 
 
 def assemble_context(messages: list[dict]) -> tuple[list[dict], bool]:
@@ -72,7 +84,6 @@ def normalize_model_run_url(value: object, candidates: list[str]) -> str | None:
         return None
     raw = value.strip()
     if raw.startswith("[") and raw.endswith(")"):
-        import re
         match = re.fullmatch(r"\[[^\]\n]*\]\((https://[^\s()]+)\)", raw)
         if match:
             raw = match.group(1)
@@ -86,12 +97,18 @@ def normalize_model_run_url(value: object, candidates: list[str]) -> str | None:
 
 
 class ChatTaskClassifier:
-    def __init__(self, profile_path: Path, client: httpx.Client | None = None):
+    def __init__(self, profile_path: Path, client: httpx.Client | None = None,
+                 *, allowed_hosts: set[str] | None = None):
         self.profiles = ProfileStore(profile_path)
         self.client = client
+        self.allowed_hosts = frozenset(allowed_hosts or ())
 
     def classify(self, messages: list[dict]) -> TaskDecision:
         context, truncated = assemble_context(messages)
+        answer = context[-1]["text"]
+        sources = command_sources(answer)
+        preceding = next((turn["text"] for turn in reversed(context[:-1])
+                          if turn["role"] == "user"), "")
         candidates = sorted({url for turn in context if turn['role'] == 'assistant'
                              for url in extract_run_urls(turn['text'])})[:32]
         profile, _ = self.profiles.load()
@@ -116,6 +133,13 @@ class ChatTaskClassifier:
             "und teste jetzt' requires USER_INPUT_REQUIRED, not NO_ACTION. "
             "An optional offer ('if you ever want to') or a purely explanatory "
             "description does NOT create a required task. "
+            "Return CONTINUE_REQUIRED for a real progress checkpoint when work "
+            "can resume with existing context and no missing decision, approval, "
+            "information or external action. 'Die Analyse ist abgeschlossen. Als "
+            "Nächstes sollten wir den Treiber testen.' can be CONTINUE_REQUIRED. "
+            "'Teste den Treiber auf deinem Rechner und teile das Ergebnis' requires "
+            "USER_INPUT_REQUIRED. Prefer USER_INPUT_REQUIRED if the reply requires "
+            "the human to provide anything before work can resume. "
             "Return WAIT_GITHUB_ACTIONS only when the actual next "
             "step is to await/check an identifiable GitHub Actions workflow run; "
             "do not guess a run ID or invent a workflow. "
@@ -160,13 +184,21 @@ class ChatTaskClassifier:
             "present, prefer REVIEW_COMMAND for that specific command. "
             "Choose exactly one action, preferring NO_ACTION if uncertain. "
             "Write a concise informative German task title (max 100 chars) and "
-            "a short German reason (max 400 chars). "
-            "Return exactly JSON keys action, title, reason, github_run_url. "
-            "No other keys."
+            "a short German reason (max 400 chars). Explain the goal in summary "
+            "and what follows in suggested_next_step. Set required_input to the "
+            "specific missing decision, information or manual action for "
+            "USER_INPUT_REQUIRED, and null otherwise. Use ERROR when analysis "
+            "cannot be completed. For REVIEW_COMMAND copy complete source strings "
+            "exactly from command_candidates, including whole multiline blocks. "
+            "Do not split, add, or rewrite commands. Set risk to a conservative "
+            "estimate for those commands. Otherwise return commands=[] and risk=null. "
+            "Return only the keys declared in the response schema."
         )
+        required = {"action", "title", "reason", "github_run_url"}
+        extended = {*DETAIL_FIELDS, "commands", "risk"}
         schema = {
             "type": "object", "additionalProperties": False,
-            "required": ["action", "title", "reason", "github_run_url"],
+            "required": sorted(required | extended),
             "properties": {
                 "action": {"type": "string", "enum": sorted(ACTIONS)},
                 "title": {"type": "string", "maxLength": 100},
@@ -174,6 +206,11 @@ class ChatTaskClassifier:
                 # Plain nullable schema is more compatible with Ollama's
                 # structured output. Candidate membership is validated in Python.
                 "github_run_url": {"type": ["string", "null"]},
+                **{key: {"type": ["string", "null"], "maxLength": limit}
+                   for key, limit in DETAIL_FIELDS.items()},
+                "commands": {"type": "array", "maxItems": 32,
+                             "items": {"type": "string", "maxLength": MAX_LAST_ANSWER}},
+                "risk": {"type": ["string", "null"], "enum": [*RISKS, None]},
             },
         }
         payload = {
@@ -185,6 +222,7 @@ class ChatTaskClassifier:
                     "conversation": context,
                     "context_truncated": truncated,
                     "candidate_run_urls": candidates,
+                    "command_candidates": [source.text for source in sources][:64],
                     "classify": "final_assistant_only",
                 }, ensure_ascii=False)},
             ],
@@ -203,7 +241,7 @@ class ChatTaskClassifier:
             data = json.loads(response.json()["message"]["content"])
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
             raise ClassificationError("ollama_unavailable_or_invalid_response") from exc
-        if not isinstance(data, dict) or set(data) != {"action", "title", "reason", "github_run_url"}:
+        if not isinstance(data, dict) or set(data) not in (required, required | extended):
             raise ClassificationError("invalid_decision_schema")
         action, title, reason = data["action"], data["title"], data["reason"]
         if not isinstance(action, str) or action not in ACTIONS or not isinstance(title, str) or not 1 <= len(title.strip()) <= 100:
@@ -212,6 +250,36 @@ class ChatTaskClassifier:
             raise ClassificationError("invalid_reason")
         if any(ord(ch) < 32 for ch in title + reason):
             raise ClassificationError("invalid_control_character")
+        details = {}
+        has_details = set(data) != required
+        for name, limit in DETAIL_FIELDS.items():
+            value = data.get(name)
+            if value is not None and (not isinstance(value, str) or
+                    not 1 <= len(value.strip()) <= limit or
+                    any(ord(ch) < 32 for ch in value)):
+                raise ClassificationError("invalid_task_detail")
+            details[name] = value.strip() if value else None
+        if has_details and action == "USER_INPUT_REQUIRED" and not details["required_input"]:
+            raise ClassificationError("missing_required_input")
+        if action != "USER_INPUT_REQUIRED":
+            details["required_input"] = None
+        if action == "ERROR":
+            raise ClassificationError("model_could_not_analyze")
+        commands = data.get("commands", [])
+        risk = data.get("risk")
+        if (not isinstance(commands, list) or len(commands) > 32 or
+                any(not isinstance(command, str) or not command.strip()
+                    or len(command) > MAX_LAST_ANSWER for command in commands) or
+                (risk is not None and risk not in RISKS)):
+            raise ClassificationError("invalid_command_review")
+        if action != "REVIEW_COMMAND" and (commands or risk is not None):
+            raise ClassificationError("unexpected_command_review")
+        try:
+            matched = match_commands(commands, sources[:64])
+        except AnalysisError as exc:
+            raise ClassificationError(str(exc)) from exc
+        if action == "REVIEW_COMMAND" and has_details and not matched:
+            raise ClassificationError("no_source_command")
         proposed = data["github_run_url"]
         url = normalize_model_run_url(proposed, candidates) if action == "WAIT_GITHUB_ACTIONS" else None
         if proposed is not None and url is None and action == "WAIT_GITHUB_ACTIONS":
@@ -219,5 +287,22 @@ class ChatTaskClassifier:
             note = "GitHub-Run-URL vom Modell nicht belegt; Vorschlag verworfen."
             reason = (reason.strip()[:max(0, 400 - len(note) - 1)] +
                       " " + note).strip()
-        return TaskDecision(action, title.strip(), reason.strip(),
-                            profile["model"], truncated, url)
+        resolution = None
+        if action == "WAIT_GITHUB_ACTIONS":
+            if url:
+                resolution = "selected"
+            elif proposed is not None:
+                resolution = "unverified"
+            elif len(candidates) > 1:
+                resolution = "ambiguous"
+            elif len(candidates) == 1 and candidates[0] in extract_run_urls(answer):
+                url, resolution = candidates[0], "unique"
+            else:
+                resolution = "missing"
+        return TaskDecision(
+            action, title.strip(), reason.strip(), profile["model"], truncated, url,
+            **details, commands=tuple(review(source, risk) for source in matched),
+            target=target_for(matched, answer, preceding, self.allowed_hosts),
+            requires_user_approval=action in {"REVIEW_COMMAND", "WAIT_GITHUB_ACTIONS"},
+            run_resolution=resolution,
+        )

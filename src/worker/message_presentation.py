@@ -21,6 +21,7 @@ def message_status(message: dict, task: dict | None, run_link: dict | None) -> s
         return {
             "NO_ACTION": "Keine Folgeaktion",
             "USER_INPUT_REQUIRED": "Eingabe erforderlich",
+            "CONTINUE_REQUIRED": "Fortsetzung möglich",
             "REVIEW_COMMAND": "Befehl zur Prüfung",
         }.get(task["action"], "Analysiert")
     if run_link is None:

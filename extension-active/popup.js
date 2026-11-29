@@ -1,5 +1,21 @@
 const el=id=>document.getElementById(id);
 let tabs=new Map(), workerOnline=false;
+let preview=null, previewVersion=0;
+const draftErrors = {
+  tab_closed_or_changed:"Ziel-Tab wurde geschlossen oder der Chat gewechselt.",
+  chat_not_enabled:"Der Ziel-Chat ist nicht synchronisiert.",
+  document_changed:"Der Ziel-Tab wurde neu geladen. Bitte einen neuen Entwurf anlegen.",
+  origin_unavailable:"Die ursprüngliche Nachricht ist im Ziel-Tab nicht mehr verfügbar.",
+  origin_message_changed:"Die ursprüngliche Nachricht wurde geändert oder ist nicht mehr sichtbar.",
+  draft_not_current:"Der Entwurf ist nicht mehr zur Freigabe verfügbar.",
+  generation_active:"ChatGPT schreibt gerade. Bitte warten.",
+  composer_unavailable:"Das Eingabefeld wurde nicht gefunden oder hat sich geändert.",
+  composer_not_empty:"Im Ziel-Chat steht bereits Text im Eingabefeld.",
+  send_unavailable:"Die Schaltfläche zum Senden ist nicht verfügbar.",
+  possible_secret:"Der Text enthält ein Muster für Zugangsdaten.",
+  confirmation_missing:"Kein neuer passender Chatbeitrag sichtbar. Bitte den Ziel-Chat vor einem neuen Versuch prüfen.",
+  delivery_uncertain:"Versandstatus unklar. Bitte den Ziel-Chat vor einem neuen Versuch prüfen.",
+};
 async function send(msg) {
   const result=await chrome.runtime.sendMessage(msg);
   if (!result?.ok) throw Error(result?.error||"Fehler");
@@ -10,6 +26,8 @@ function selected() {
 }
 function updateSelection() {
   const tab=selected();
+  clearPreview();
+  el("draft-load").disabled=!tab?.enabled || !workerOnline;
   el("toggle").disabled=!tab || (!workerOnline && !tab.enabled);
   el("sync-now").disabled=!tab?.enabled || !workerOnline;
   el("toggle").textContent=tab?.enabled?"Deaktivieren":"Aktivieren";
@@ -26,6 +44,13 @@ function updateSelection() {
     sync.status==="transfer_error" ?
       "Übertragung fehlgeschlagen: "+(sync.error||"unbekannt") :
     "Synchronisierung: "+sync.status+(sync.error?" | "+sync.error:"");
+}
+function clearPreview() {
+  previewVersion++;
+  preview=null;
+  el("draft-preview").hidden=true;
+  el("draft-text").value="";
+  el("draft-status").textContent="";
 }
 async function refresh() {
   try {
@@ -103,4 +128,58 @@ el("toggle").addEventListener("click",async()=>{
       : "Chatüberwachung beendet";
   } catch(e) {el("status").textContent=String(e.message||e);}
 });
+el("draft-load").addEventListener("click",async()=>{
+  clearPreview();
+  const tab=selected();
+  const version=previewVersion;
+  if (!workerOnline || !tab?.enabled) return;
+  try {
+    const route={tab_id:tab.tab_id,conversation_id:tab.conversation_id};
+    const {draft}=await send({type:"ACTIVE_OUTBOUND_PREVIEW",...route});
+    if (version!==previewVersion) return;
+    if (!draft) {
+      el("draft-status").textContent="Für diesen Chat wartet kein Entwurf.";
+      return;
+    }
+    preview={...route,job_id:draft.job_id,document_nonce:draft.document_nonce};
+    el("draft-target").textContent=draft.title+" | Tab "+tab.tab_id+" | Chat "+tab.conversation_id+
+      " | Ursprungsnachricht "+draft.message_id;
+    el("draft-text").value=draft.text;
+    el("draft-confirm").disabled=false;
+    el("draft-cancel").disabled=false;
+    el("draft-preview").hidden=false;
+  } catch(error) {
+    if (version===previewVersion)
+      el("draft-status").textContent=draftErrors[error.message]||"Entwurf konnte nicht geladen werden.";
+  }
+});
+async function resolveDraft(event, cancel) {
+  if (!event.isTrusted || !preview || el("draft-confirm").disabled) return;
+  const version=previewVersion;
+  const text=el("draft-text").value;
+  if (!cancel && !text.trim()) {
+    el("draft-status").textContent="Bitte einen Nachrichtentext eingeben.";
+    return;
+  }
+  el("draft-confirm").disabled=true;
+  el("draft-cancel").disabled=true;
+  try {
+    const result=await send({
+      type:cancel?"ACTIVE_OUTBOUND_CANCEL":"ACTIVE_OUTBOUND_CONFIRM",...preview,text,
+    });
+    if (version!==previewVersion) return;
+    clearPreview();
+    el("draft-status").textContent=cancel?"Entwurf verworfen.":result.status==="SENT"?
+      "Neuer Beitrag im Ziel-Chat sichtbar.":draftErrors[result.error]||"Versand fehlgeschlagen.";
+  } catch(error) {
+    if (version!==previewVersion) return;
+    if (["possible_secret","generation_active"].includes(error.message)) {
+      el("draft-confirm").disabled=false;
+      el("draft-cancel").disabled=false;
+    } else clearPreview();
+    el("draft-status").textContent=draftErrors[error.message]||"Worker oder Ziel-Tab derzeit nicht erreichbar.";
+  }
+}
+el("draft-confirm").addEventListener("click",event=>void resolveDraft(event,false));
+el("draft-cancel").addEventListener("click",event=>void resolveDraft(event,true));
 void refresh();

@@ -1,20 +1,48 @@
 (() => {
   "use strict";
+  if (globalThis.activeChatBridgeLoaded) return;
+  globalThis.activeChatBridgeLoaded = true;
   const ASSISTANT = '[data-message-author-role="assistant"],[data-content-search-unit-key$=":assistant"]';
   const USER = '[data-message-author-role="user"],[data-content-search-unit-key$=":user"]';
   const STOP = '[data-testid="stop-button"],button[aria-label="Stop generating"],button[aria-label="Stop streaming"],button[aria-label="Stoppen"],button[aria-label="Antwort abbrechen"]';
+  const COMPOSER = 'form[data-chatgpt-composer] [contenteditable="true"][role="textbox"],' +
+    '#prompt-textarea[contenteditable="true"],[data-testid="composer-rich-text-input"][contenteditable="true"],' +
+    'textarea#prompt-textarea';
+  const SEND = 'button[data-testid="send-button"],button[aria-label="Send prompt"],button[aria-label="Nachricht senden"]';
   const MAX_MESSAGES = 500;
   const MAX_TEXT = 256000;
-  let lastSignature = "";
   let lastContent = "";
   let stability = 0;
   let lastRoute = location.href;
   let pending = false;
+  let documentNonce = globalThis.crypto?.randomUUID?.();
+  let observing = false;
+  let generation = null;
+  let marker = null;
+  let lastSettled = "";
+  let cancelledId = null;
+  let cancelledContent = null;
+  const attempted = new Set();
+  let sending = false;
+
+  function resetRoute() {
+    if (location.href === lastRoute) return;
+    lastRoute = location.href;
+    documentNonce = globalThis.crypto?.randomUUID?.();
+    lastContent = "";
+    lastSettled = "";
+    stability = 0;
+    observing = false;
+    generation = null;
+    marker = null;
+    cancelledId = null;
+    cancelledContent = null;
+  }
 
   function conversation() {
     try {
       const url = new URL(location.href);
-      const match = url.hostname === "chatgpt.com" &&
+      const match = url.origin === "https://chatgpt.com" &&
         url.pathname.match(/^(?:\/c|\/g\/g-p-[a-zA-Z0-9-]+\/c)\/([a-zA-Z0-9-]+)\/?$/);
       return match ? match[1] : null;
     } catch { return null; }
@@ -28,14 +56,17 @@
       key.endsWith(":user") ? "user" : null;
   }
 
+  function visible(element) {
+    return !element.hidden && !element.closest('[hidden],[inert],[aria-hidden="true"]') &&
+      element.getClientRects().length > 0 && getComputedStyle(element).visibility !== "hidden";
+  }
+
   function stopVisible() {
-    return [...document.querySelectorAll(STOP)].some(b =>
-      !b.disabled && !b.hidden && !b.closest('[hidden],[inert],[aria-hidden="true"]') &&
-      b.getClientRects().length > 0 &&
-      getComputedStyle(b).visibility !== "hidden");
+    return [...document.querySelectorAll(STOP)].some(visible);
   }
 
   function snapshot() {
+    resetRoute();
     const id = conversation();
     if (!id) return null;
     const turns = [...document.querySelectorAll(ASSISTANT + "," + USER)].slice(-MAX_MESSAGES);
@@ -50,7 +81,7 @@
         node.getAttribute("data-content-search-unit-key") ||
         node.getAttribute("data-chatgpt-search-unit-key") || "";
       return {role: r, message_id: (sourceId || r + ":" + i).slice(0,512),
-        text: text.slice(0,MAX_TEXT), complete: r === "user"};
+        text: text.slice(0,MAX_TEXT), complete: r === "user", stable_id: Boolean(sourceId)};
     }).filter(m => m.role && m.text.trim().length);
     const generating = stopVisible();
     // Two consecutive unchanged observations are necessary for the latest
@@ -60,28 +91,55 @@
     stability = !generating && finalAssistant && signature === lastContent
       ? Math.min(stability + 1, 10) : 0;
     lastContent = signature;
-    if (finalAssistant && !generating && stability >= 2) messages.at(-1).complete = true;
-    for (const m of messages.slice(0, -1)) if (m.role === "assistant") m.complete = true;
+    const now = Date.now();
+    if (observing && generating) {
+      if (!generation) generation = {baseline:lastSettled, cancelled:false};
+      generation.quietSince = null;
+      generation.finalSignature = undefined;
+      marker = null;
+      if (finalAssistant && generation.baseline !== signature)
+        generation.candidate = messages.at(-1).message_id;
+    }
+    if (!generating && generation) {
+      if (generation.finalSignature !== signature) {
+        generation.finalSignature = signature;
+        generation.quietSince = now;
+      }
+      if (generation.cancelled && finalAssistant && signature !== generation.baseline) {
+        cancelledId = messages.at(-1).message_id;
+        cancelledContent = signature;
+      }
+      if (finalAssistant && stability >= 2 && now - generation.quietSince >= 650) {
+        if (!generation.cancelled && messages.at(-1).stable_id && signature !== generation.baseline &&
+            (!generation.candidate || generation.candidate === messages.at(-1).message_id)) {
+          cancelledId = null;
+          marker = signature;
+        }
+        generation = null;
+      }
+      if (!finalAssistant && now - generation?.quietSince >= 650) generation = null;
+      if (generation) queueSync();
+    }
+    if (finalAssistant && !generating && stability >= 2 && !generation) {
+      const last = messages.at(-1);
+      if (signature !== cancelledContent && last.message_id !== cancelledId) last.complete = true;
+      lastSettled = signature;
+    }
+    for (const m of messages.slice(0, -1))
+      if (m.role === "assistant") m.complete = m.message_id !== cancelledId;
     return {conversation_id:id,title:document.title.slice(0,200),
-      generating,messages};
+      generating,messages:messages.map(({stable_id, ...message}) => message),document_nonce:documentNonce,
+      ...(marker === signature && messages.at(-1)?.complete ?
+        {completed_message_id:messages.at(-1).message_id} : {})};
   }
 
   async function sync() {
-    if (location.href !== lastRoute) {
-      lastRoute = location.href; lastSignature = ""; lastContent = ""; stability = 0;
-    }
     const data = snapshot();
     if (!data) return;
-    const signature = JSON.stringify(data);
-    if (signature === lastSignature) {
-      // Heartbeat required to prove the tab is STILL open.
-      await chrome.runtime.sendMessage({type:"ACTIVE_CHAT_SNAPSHOT",snapshot:data}).catch(()=>{});
-      return;
-    }
-    lastSignature = signature;
-    await chrome.runtime.sendMessage({type:"ACTIVE_CHAT_SNAPSHOT",snapshot:data}).catch(()=>{
-      lastSignature = "";
-    });
+    const response = await chrome.runtime.sendMessage({type:"ACTIVE_CHAT_SNAPSHOT",snapshot:data}).catch(()=>null);
+    const completed = data.messages.at(-1);
+    if (data.completed_message_id && response?.ok && response.status !== "busy" &&
+        marker === completed.message_id + "\0" + completed.text) marker = null;
   }
 
   function queueSync() {
@@ -89,17 +147,132 @@
     pending = true;
     setTimeout(() => { pending = false; void sync(); }, 450);
   }
+
+  function sendGuard(job) {
+    resetRoute();
+    if (job.conversation_id !== conversation()) return "tab_closed_or_changed";
+    if (!documentNonce || job.document_nonce !== documentNonce || !observing)
+      return "document_changed";
+    return stopVisible() ? "generation_active" : "";
+  }
+
+  function composerText(composer) {
+    return (composer.value ?? composer.innerText ?? "").replace(/\r\n?/g, "\n");
+  }
+
+  function visibleComposer() {
+    const composers = [...document.querySelectorAll(COMPOSER)].filter(visible);
+    return composers.length === 1 ? composers[0] : null;
+  }
+
+  function userTurns() {
+    return [...document.querySelectorAll(USER)].map(node => ({
+      id: node.getAttribute("data-message-id") || node.getAttribute("data-content-search-unit-key"),
+      text: (node.querySelector('[data-user-message-bubble="true"]') || node).innerText ?? "",
+    }));
+  }
+
+  async function sendDraft(job) {
+    const fail = error => ({status:"FAILED", error});
+    if (sending || attempted.has(job.job_id)) return fail("delivery_uncertain");
+    const guard = sendGuard(job);
+    if (guard) return fail(guard);
+    const currentOrigin = () => snapshot()?.messages.find(message => message.message_id === job.message_id);
+    const origin = currentOrigin();
+    if (!origin?.complete) return fail("origin_message_changed");
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(origin.text));
+    const hash = Array.from(new Uint8Array(digest), value => value.toString(16).padStart(2, "0")).join("");
+    const afterDigest = sendGuard(job);
+    if (afterDigest) return fail(afterDigest);
+    if (hash !== job.answer_sha256 || currentOrigin()?.text !== origin.text)
+      return fail("origin_message_changed");
+    if (sending || attempted.has(job.job_id)) return fail("delivery_uncertain");
+    const composer = visibleComposer();
+    if (!composer || !(composer.isContentEditable || composer.tagName === "TEXTAREA") ||
+        composer.disabled || composer.readOnly || composer.getAttribute("aria-disabled") === "true")
+      return fail("composer_unavailable");
+    if (composerText(composer).trim()) return fail("composer_not_empty");
+    attempted.add(job.job_id);
+    sending = true;
+    let clicked = false;
+    try {
+      const before = new Set(userTurns().map(turn => turn.id).filter(Boolean));
+      composer.focus();
+      if (!document.execCommand("insertText", false, job.text)) return fail("composer_unavailable");
+      for (let i = 0; i < 20; i++) {
+        const error = sendGuard(job);
+        if (error) return fail(error);
+        if (!composer.isConnected || composer !== visibleComposer() ||
+            composerText(composer) !== job.text) return fail("composer_unavailable");
+        const buttons = [...(composer.closest("form") || document).querySelectorAll(SEND)]
+          .filter(button => visible(button) && !button.disabled &&
+            button.getAttribute("aria-disabled") !== "true");
+        if (buttons.length === 1) {
+          if (currentOrigin()?.text !== origin.text) return fail("origin_message_changed");
+          clicked = true;
+          buttons[0].click();
+          break;
+        }
+        await new Promise(resolve => setTimeout(resolve, 50));
+      }
+      if (!clicked) return fail("send_unavailable");
+      for (let i = 0; i < 80; i++) {
+        resetRoute();
+        if (conversation() !== job.conversation_id || documentNonce !== job.document_nonce)
+          return fail("delivery_uncertain");
+        const turn = userTurns().find(item => item.id && !before.has(item.id) &&
+          item.text.replace(/\r\n?/g, "\n").trim() === job.text.trim());
+        if (turn && !composerText(composer).trim())
+          return {status:"SENT", observed_message_id:turn.id};
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      return fail("confirmation_missing");
+    } catch {
+      return fail(clicked ? "delivery_uncertain" : "composer_unavailable");
+    } finally {
+      if (!clicked && !sendGuard(job) && composer.isConnected &&
+          composerText(composer) === job.text && document.activeElement === composer) {
+        document.execCommand("selectAll");
+        if (!sendGuard(job)) document.execCommand("delete");
+      }
+      sending = false;
+    }
+  }
   new MutationObserver(queueSync).observe(document.documentElement, {
     subtree:true, childList:true, characterData:true,
     attributes:true, attributeFilter:["data-message-author-role","data-content-search-unit-key",
       "aria-label","data-testid","class","hidden","style"]
   });
   chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+    if (msg.type === "ACTIVE_SEND_DRAFT" && sender.id === chrome.runtime.id) {
+      void sendDraft(msg.job).then(reply, () => reply({status:"FAILED",error:"delivery_uncertain"}));
+      return true;
+    }
     if (msg.type === "ACTIVE_REQUEST_SNAPSHOT") {
-      reply({snapshot:snapshot()});
+      if (msg.observe === false && msg.conversation_id === conversation()) {
+        observing = false;
+        generation = null;
+        marker = null;
+      }
+      const data = snapshot();
+      if (msg.observe === true && !observing && data?.conversation_id === msg.conversation_id) {
+        observing = true;
+        const last = data.messages.at(-1);
+        lastSettled = last?.role === "assistant" ?
+          last.message_id + "\0" + last.text : "";
+      }
+      reply({snapshot:data});
       return;
     }
   });
+  document.addEventListener?.("click", event => {
+    if (event.isTrusted && event.target.closest?.(STOP) && observing) {
+      if (!generation) generation = {baseline:lastSettled};
+      generation.cancelled = true;
+      marker = null;
+      queueSync();
+    }
+  }, true);
   window.addEventListener("popstate",queueSync);
   window.addEventListener("hashchange",queueSync);
   // Periodic snapshot also works if the DOM mutates before the extension starts.

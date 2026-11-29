@@ -78,3 +78,11 @@ test('real Brave trace: div data-code-block with nested toolbar and visual sourc
   assert.equal(result,'Einleitung\n\n```python\nimport time\ndef countdown(sekunden):\n    print(sekunden)\n```\n\n**Erklärung:** Dies ist der Timer.');
   assert.ok(!result.includes('Ausführen'));
 });
+
+test('active bridge preserves a GitHub Actions Markdown link from a rendered anchor',()=>{
+  const {extract: activeExtract}=require('../extension-active/extractor.js');
+  const url='https://github.com/owner/repo/actions/runs/123';
+  const p=el('p',[el('a',[txt('Workflow')],{href:url}),txt(' und '),
+    el('a',[txt('anderer Link')],{href:'https://example.org/private'})]);
+  assert.equal(activeExtract(message([p])), '[Workflow]('+url+') und anderer Link');
+});

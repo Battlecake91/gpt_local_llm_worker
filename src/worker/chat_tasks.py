@@ -5,14 +5,15 @@ All tasks are suggestions only: no action dispatcher, GitHub API, SSH, or auto-s
 from __future__ import annotations
 
 import hashlib
+import json
 import queue
-import sqlite3
 import threading
 import time
+from dataclasses import asdict
 
 from worker.chat_task_classifier import ChatTaskClassifier, TaskDecision
 
-ACTIONS_REQUIRING_USER = frozenset({"USER_INPUT_REQUIRED", "REVIEW_COMMAND"})
+ACTIONS_REQUIRING_USER = frozenset({"USER_INPUT_REQUIRED", "REVIEW_COMMAND", "CONTINUE_REQUIRED"})
 
 
 def identity(conversation_id: str, msg: dict) -> str:
@@ -26,6 +27,7 @@ class TaskLedger:
         self.store = store
         self.lock = threading.RLock()
         with self.store.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
             db.execute("""CREATE TABLE IF NOT EXISTS chat_tasks (
                 task_id TEXT PRIMARY KEY,
                 tab_id INTEGER NOT NULL,
@@ -46,6 +48,10 @@ class TaskLedger:
                 "PRAGMA table_info(chat_tasks)")}
             if "github_run_url" not in columns:
                 db.execute("ALTER TABLE chat_tasks ADD COLUMN github_run_url TEXT")
+            if "analysis_details" not in columns:
+                db.execute("ALTER TABLE chat_tasks ADD COLUMN analysis_details TEXT NOT NULL DEFAULT '{}'")
+            if "answer_text" not in columns:
+                db.execute("ALTER TABLE chat_tasks ADD COLUMN answer_text TEXT")
             # A GUI restart must not leave ANALYZING as a permanent ghost.
             db.execute("""UPDATE chat_tasks SET status='ERROR',
                 reason='analysis_interrupted', updated_at=?
@@ -54,17 +60,12 @@ class TaskLedger:
     def begin(self, tab_id: int, conversation_id: str, msg: dict) -> bool:
         task_id = identity(conversation_id, msg)
         with self.lock, self.store.connect() as db:
-            exists = db.execute(
-                "SELECT status FROM chat_tasks WHERE task_id=?", (task_id,)
-            ).fetchone()
-            if exists:
-                return False
-            db.execute("""INSERT INTO chat_tasks (
+            cursor = db.execute("""INSERT OR IGNORE INTO chat_tasks (
                 task_id,tab_id,conversation_id,message_id,answer_sha256,
-                status,updated_at) VALUES (?,?,?,?,?,'QUEUED',?)""",
+                status,updated_at,answer_text) VALUES (?,?,?,?,?,'QUEUED',?,?)""",
                 (task_id, tab_id, conversation_id, msg["message_id"],
-                 msg["sha256"], time.time()))
-        return True
+                 msg["sha256"], time.time(), msg["text"]))
+            return cursor.rowcount == 1
 
     def retry(self, tab_id: int, conversation_id: str, msg: dict) -> bool:
         task_id = identity(conversation_id, msg)
@@ -78,39 +79,46 @@ class TaskLedger:
                 return False
             db.execute("""UPDATE chat_tasks SET status='QUEUED', action='',
                 title='', reason='', model='', truncated=0, github_run_url=NULL,
-                updated_at=?,
-                notified=0 WHERE task_id=?""", (time.time(), task_id))
+                analysis_details='{}', updated_at=?, tab_id=?, answer_text=?,
+                notified=0 WHERE task_id=?""", (time.time(), tab_id, msg["text"], task_id))
         return True
 
     def update(self, task_id: str, status: str, decision: TaskDecision | None = None,
                error: str = ""):
         with self.lock, self.store.connect() as db:
+            analysis = asdict(decision) if decision else {}
+            for key in ("action", "title", "reason", "model", "context_truncated", "github_run_url"):
+                analysis.pop(key, None)
             db.execute("""UPDATE chat_tasks SET status=?, action=?, title=?,
                 reason=?, model=?, truncated=?, github_run_url=?,
-                updated_at=? WHERE task_id=?""",
+                analysis_details=?, updated_at=? WHERE task_id=?""",
                 (status, decision.action if decision else "",
                  decision.title if decision else "",
                  (decision.reason if decision else error)[:400],
                  decision.model if decision else "",
                  int(decision.context_truncated) if decision else 0,
                  decision.github_run_url if decision else None,
-                 time.time(), task_id))
+                 json.dumps(analysis, ensure_ascii=False), time.time(), task_id))
 
     def list(self, active_conversations: set[str] | None = None):
+        if active_conversations == set():
+            return []
+        params = tuple(sorted(active_conversations or ()))
+        where = (" WHERE conversation_id IN (" + ",".join("?" for _ in params) + ")"
+                 if params else "")
         with self.lock, self.store.connect() as db:
             rows = db.execute("""SELECT task_id,tab_id,conversation_id,
                 status,action,title,reason,model,truncated,updated_at,notified,
-                github_run_url FROM chat_tasks ORDER BY rowid DESC LIMIT 300""").fetchall()
-        result = [{
+                github_run_url,message_id,analysis_details FROM chat_tasks""" +
+                where + " ORDER BY rowid DESC" + ("" if params else " LIMIT 300"),
+                params).fetchall()
+        return [{
             "task_id": r[0], "tab_id": r[1], "conversation_id": r[2],
             "status": r[3], "action": r[4], "title": r[5],
             "reason": r[6], "model": r[7], "context_truncated": bool(r[8]),
             "updated_at": r[9], "notified": bool(r[10]),
-            "github_run_url": r[11]
+            "github_run_url": r[11], "message_id": r[12], **json.loads(r[13]),
         } for r in rows]
-        if active_conversations is not None:
-            result = [r for r in result if r["conversation_id"] in active_conversations]
-        return result
 
     def mark_notified(self, task_id: str):
         with self.lock, self.store.connect() as db:
@@ -123,8 +131,6 @@ class ChatTaskEngine:
         self.classifier = classifier
         self.ledger = TaskLedger(store)
         self.auto_enabled = auto_enabled
-        self.seen: dict[tuple[int, str], str] = {}
-        self.generating_seen: set[tuple[int, str]] = set()
         self.jobs: queue.Queue[tuple[int, str, str, list[dict]]] = queue.Queue()
         self.stop_event = threading.Event()
         self.thread = threading.Thread(target=self._run, daemon=True,
@@ -136,65 +142,55 @@ class ChatTaskEngine:
         if not chats:
             return None
         chat = chats[0]
-        messages = self.store.messages(tab_id)
+        messages = self.store.messages(tab_id, conversation_id=chat["conversation_id"], online=True)
         if (not messages or chat["generating"] or
                 messages[-1]["role"] != "assistant" or not messages[-1]["complete"]):
             return None
         return chat, messages
 
-    def enqueue(self, tab_id: int, *, manual: bool = False) -> bool:
-        latest = self.latest(tab_id)
-        if not latest:
-            return False
-        chat, messages = latest
-        msg = messages[-1]
-        task_id = identity(chat["conversation_id"], msg)
-        if manual:
-            queued = self.ledger.retry(tab_id, chat["conversation_id"], msg)
+    def enqueue(self, tab_id: int, *, manual: bool = False,
+                conversation_id: str | None = None, message_key: tuple[str, str] | None = None) -> bool:
+        if conversation_id is None and message_key is None:
+            latest = self.latest(tab_id)
+            if not latest:
+                return False
+            chat, messages = latest
+            conversation_id = chat["conversation_id"]
         else:
-            queued = self.ledger.begin(tab_id, chat["conversation_id"], msg)
+            if not conversation_id or not message_key:
+                return False
+            messages = self.store.messages(tab_id, conversation_id=conversation_id, online=True)
+            for index, msg in enumerate(messages):
+                if (msg["message_id"], msg["sha256"]) == message_key:
+                    messages = messages[:index + 1]
+                    break
+            else:
+                return False
+        msg = messages[-1]
+        if msg["role"] != "assistant" or not msg["complete"]:
+            return False
+        task_id = identity(conversation_id, msg)
+        if manual:
+            queued = self.ledger.retry(tab_id, conversation_id, msg)
+        else:
+            queued = self.ledger.begin(tab_id, conversation_id, msg)
         if queued:
-            self.jobs.put((tab_id, chat["conversation_id"], task_id, messages))
+            self.jobs.put((tab_id, conversation_id, task_id, messages))
         return queued
 
     def tick(self):
         """GUI timer calls this; inference runs strictly on a different thread."""
         if not self.auto_enabled:
             return
-        online = [c for c in self.store.list() if c["online"]]
-        active_keys = {(c["tab_id"], c["conversation_id"]) for c in online}
-        for key in tuple(self.seen):
-            if key not in active_keys:
-                del self.seen[key]
-        self.generating_seen.intersection_update(active_keys)
-        for chat in online:
-            key = (chat["tab_id"], chat["conversation_id"])
-            if chat["generating"]:
-                self.generating_seen.add(key)
-            latest = self.latest(chat["tab_id"])
-            if not latest:
-                continue
-            _, messages = latest
-            msg = messages[-1]
-            task_id = identity(chat["conversation_id"], msg)
-            if key not in self.seen:
-                self.seen[key] = task_id
-                if key in self.generating_seen:
-                    # The worker actually observed this answer being generated.
-                    # Do not mistakenly baseline its first completed snapshot.
-                    self.generating_seen.discard(key)
-                    self.enqueue(chat["tab_id"])
-                continue
-            self.generating_seen.discard(key)
-            if self.seen[key] == task_id:
-                continue
-            self.seen[key] = task_id
-            self.enqueue(chat["tab_id"])
+        for event in self.store.completions():
+            tab_id, conversation_id, message_id, sha256 = event
+            self.enqueue(tab_id, conversation_id=conversation_id, message_key=(message_id, sha256))
+            self.store.acknowledge_completion(event)
 
     def _still_current(self, tab_id: int, conversation_id: str, task_id: str) -> bool:
-        latest = self.latest(tab_id)
-        return bool(latest and latest[0]["conversation_id"] == conversation_id and
-                    identity(conversation_id, latest[1][-1]) == task_id)
+        messages = self.store.messages(tab_id, conversation_id=conversation_id, online=True)
+        return any(msg["role"] == "assistant" and msg["complete"] and
+                   identity(conversation_id, msg) == task_id for msg in messages)
 
     def _run(self):
         while not self.stop_event.is_set():

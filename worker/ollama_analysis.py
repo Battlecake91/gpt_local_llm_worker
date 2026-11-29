@@ -14,29 +14,84 @@ import httpx
 
 from worker.ssh_protocol import parse_ssh_request, SSHBatchRequest
 
-FENCE = re.compile(r"(?ms)^[ \t]*`{3,}(?:bash|sh|shell|console)?[ \t]*\n(.*?)\n`{3,}[ \t]*$")
+FENCE = re.compile(r"(?ms)^[ \t]*(?P<fence>\x60{3,})(?P<language>[\w+#.-]*)[ \t]*\r?\n(?P<code>.*?)\r?\n[ \t]*(?P=fence)[ \t]*(?=\r?$)")
 PROMPT_LINE = re.compile(r"(?m)^[ \t]*\$[ \t]+([^\r\n]+)[ \t]*$")
+BARE_COMMAND = re.compile(
+    r"(?im)^[ \t]*((?:[a-z]+-[a-z]\w*|ssh(?:\.exe)?|uptime|free|df|systemctl|zpool|zfs)"
+    r"(?:[ \t]+[^\r\n]*)?)(?=\r?$)"
+)
+SHELL_TYPES = {
+    "bash": "bash", "sh": "sh", "shell": "shell", "console": "shell",
+    "powershell": "powershell", "pwsh": "powershell", "ps1": "powershell",
+    "cmd": "cmd", "bat": "cmd", "batch": "cmd", "ssh": "ssh",
+    "zsh": "zsh", "fish": "fish", "": "unknown",
+}
 RISKS = {"green", "yellow", "red"}
 MAX_TEXT = 256_000
 
 # This is a deliberately narrow source-text resolver, not an LLM override.
 # Inspect only instructions preceding the first eligible command span.
 _HOST_MENTIONS = (
-    ("backup-nas", re.compile(r"(?i)(?<![\w-])(?:backup[- ]nas|backup[- ]server)(?![\w-])")),
-    ("vserver", re.compile(r"(?i)(?<![\w-])(?:vserver|v[- ]server)(?![\w-])")),
-    ("nas", re.compile(r"(?i)(?<![\w-])nas(?![\w-])")),
+    ("backup-nas", re.compile(r"(?i)(?<![\w.-])(?:backup[- ]nas|backup[- ]server)(?![\w-]|\.[\w-])")),
+    ("vserver", re.compile(r"(?i)(?<![\w.-])(?:vserver|v[- ]server)(?![\w-]|\.[\w-])")),
+    ("nas", re.compile(r"(?i)(?<![\w.-])nas(?![\w-]|\.[\w-])")),
 )
 
 
 def explicit_host(text: str, allowed_hosts: set[str]) -> str | None:
     """Resolve only one explicitly named target, never invent a destination."""
-    mentions: set[str] = set()
-    for alias, pattern in _HOST_MENTIONS:
-        if alias in allowed_hosts and pattern.search(text):
-            mentions.add(alias)
-    # 'backup-nas' contains an independent 'nas' token after the hyphen
-    # only in some regexes; the negative lookbehind above prevents that.
+    mentions = named_hosts(text, allowed_hosts)
     return next(iter(mentions)) if len(mentions) == 1 else None
+
+
+def named_hosts(text: str, allowed_hosts: set[str]) -> set[str]:
+    patterns = dict(_HOST_MENTIONS)
+    return {alias for alias in allowed_hosts if (
+        patterns.get(alias) or re.compile(
+            rf"(?<![\w.-]){re.escape(alias)}(?![\w-]|\.[\w-])", re.IGNORECASE
+        )).search(text)}
+
+
+@dataclass(frozen=True)
+class CommandSource:
+    text: str
+    shell: str
+    offset: int
+
+
+def command_sources(text: str, *, legacy: bool = False) -> list[CommandSource]:
+    """Keep whole blocks and explicit terminal lines in source order."""
+    sources = []
+    offset = 0
+    for fence in [*FENCE.finditer(text), None]:
+        end = fence.start() if fence else len(text)
+        prose = text[offset:end]
+        for prompt in PROMPT_LINE.finditer(prose):
+            sources.append(CommandSource(prompt[1].rstrip(" \t"), "shell", offset + prompt.start()))
+        if not legacy:
+            for inline in re.finditer(r"(?<!\x60)\x60([^\x60\r\n]+)\x60(?!\x60)", prose):
+                sources.append(CommandSource(inline[1], "unknown", offset + inline.start()))
+            for line in BARE_COMMAND.finditer(prose):
+                sources.append(CommandSource(line[1], "unknown", offset + line.start()))
+        if fence is None:
+            break
+        language = fence["language"].lower()
+        if language in SHELL_TYPES and (not legacy or language in {"", "bash", "sh", "shell", "console"}):
+            sources.append(CommandSource(fence["code"], SHELL_TYPES[language], fence.start()))
+        offset = fence.end()
+    return sorted((source for source in sources if source.text.strip()), key=lambda source: source.offset)
+
+
+def match_commands(commands: list[str], sources: list[CommandSource]) -> tuple[CommandSource, ...]:
+    remaining = list(sources)
+    matched = []
+    for command in commands:
+        source = next((s for s in remaining if s.text == command), None)
+        if source is None:
+            raise AnalysisError("command_not_verbatim_fenced_block")
+        remaining.remove(source)
+        matched.append(source)
+    return tuple(sorted(matched, key=lambda source: source.offset))
 
 
 
@@ -169,12 +224,8 @@ class OllamaAnalyzer:
             raise AnalysisError("invalid_capture_text")
         if not isinstance(user_prompt, str) or len(user_prompt) > 8192:
             raise AnalysisError("invalid_user_prompt")
-        blocks = [m.group(1).strip("\n") for m in FENCE.finditer(text)]
-        # Explicit terminal prompts outside code fences are eligible spans.
-        outside = FENCE.sub("", text)
-        blocks += [m.group(1).strip() for m in PROMPT_LINE.finditer(outside)]
-        blocks = [b for b in blocks if b.strip()]
-        if not blocks:
+        sources = command_sources(text, legacy=True)
+        if not sources:
             return None
         profile, _ = self.profiles.load()
         auth_env = profile["auth_env"]
@@ -290,36 +341,14 @@ class OllamaAnalyzer:
             raise AnalysisError("invalid_commands")
         # Compare whole code blocks, not substrings: partial heredocs and rewritten commands
         # are forbidden even when the resulting fragment occurs somewhere in the reply.
-        remaining = list(blocks)
-        for command in commands:
-            if command not in remaining:
-                raise AnalysisError("command_not_verbatim_fenced_block")
-            remaining.remove(command)
+        matched = match_commands(commands, sources)
         host = result["host"]
         if host is not None and (not isinstance(host, str) or host not in allowed_hosts):
             raise AnalysisError("host_not_allowlisted")
         # Only the explanatory text before the first command source may identify
         # an explicit destination. Text inside command blocks is untrusted data.
-        preface = text
-        positions = [m.start() for m in FENCE.finditer(text)]
-        positions += [m.start() for m in PROMPT_LINE.finditer(text)]
-        if positions:
-            # Fenced source begins at its actual source offset.
-            preface = text[:min(positions)]
-        reply_host = explicit_host(preface, allowed_hosts)
-        prompt_host = explicit_host(user_prompt, allowed_hosts) if user_prompt else None
-        # A prompt with multiple named targets is ambiguous even if its
-        # explicit_host() returns None. Do not silently choose reply_host.
-        named_in_prompt = {
-            alias for alias, pattern in _HOST_MENTIONS
-            if alias in allowed_hosts and pattern.search(user_prompt)
-        }
-        named_in_reply = {
-            alias for alias, pattern in _HOST_MENTIONS
-            if alias in allowed_hosts and pattern.search(preface)
-        }
-        conflicting = len(named_in_prompt | named_in_reply) > 1
-        stated_host = None if conflicting else (reply_host or prompt_host)
+        mentions = named_hosts(text[:sources[0].offset], allowed_hosts) | named_hosts(user_prompt, allowed_hosts)
+        stated_host = next(iter(mentions)) if len(mentions) == 1 else None
         # The model may only reject or agree with an explicit source target.
         # It must not pick one side of a conflict or invent an absent host.
         if stated_host is None or (host is not None and host != stated_host):
@@ -339,4 +368,4 @@ class OllamaAnalyzer:
             raise AnalysisError("invalid_risk_value")
         if not commands:
             raise AnalysisError("actionable_without_commands")
-        return Suggestion(tuple(commands), host, risk, reason, profile["model"])
+        return Suggestion(tuple(source.text for source in matched), host, risk, reason, profile["model"])

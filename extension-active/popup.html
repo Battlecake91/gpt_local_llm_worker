@@ -14,6 +14,7 @@
   .line {margin:12px 0; display:flex; align-items:center; justify-content:space-between; gap:10px}
   .small {color:#a5adbb; font-size:12px}
   #status {white-space:pre-wrap; color:#cad4e4}
+  textarea {width:100%; box-sizing:border-box; font:inherit; color:inherit; background:#252b35}
 </style>
 </head>
 <body>
@@ -30,6 +31,19 @@
 <p id="detail" class="small"></p>
 <div class="line"><button id="sync-now" type="button" disabled>Jetzt synchronisieren</button></div>
 <p id="sync-status" class="small"></p>
+<hr>
+<button id="draft-load" type="button" disabled>Worker-Entwurf anzeigen</button>
+<section id="draft-preview" hidden>
+  <p id="draft-target" class="small"></p>
+  <label for="draft-text">Vorschau für ChatGPT</label>
+  <textarea id="draft-text" rows="6" maxlength="8000"></textarea>
+  <p class="small">Text auf Zugangsdaten prüfen. Gesendet wird der hier angezeigte Text.</p>
+  <div class="line">
+    <button id="draft-cancel" type="button">Entwurf verwerfen</button>
+    <button id="draft-confirm" type="button">Senden bestätigen</button>
+  </div>
+</section>
+<p id="draft-status" role="status"></p>
 <p id="status" role="status"></p>
 <script src="popup.js"></script>
 </body>

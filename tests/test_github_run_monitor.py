@@ -168,11 +168,60 @@ def test_reject_foreign_html_url_or_inconsistent_conclusion():
     with client:
         with pytest.raises(GitHubMonitorError, match="inconsistent_run_state"):
             read_run(address, client=client)
+
     def handler(req):
         return httpx.Response(200, json={
             "id": address.run_id, "status": "completed", "conclusion": "success",
             "html_url": "https://evil.example/x/y/actions/runs/1",
         })
+
     with httpx.Client(transport=httpx.MockTransport(handler)) as client:
         with pytest.raises(GitHubMonitorError):
             read_run(address, client=client)
+
+
+@pytest.mark.parametrize("conclusion", ["success", "failure", "cancelled"])
+def test_terminal_notification_is_claimed_once_across_restarts(tmp_path, conclusion):
+    store = ChatStore(tmp_path / "runs.sqlite")
+    client, requests = mock_client(status="completed", conclusion=conclusion)
+    with client:
+        monitor = GitHubRunMonitor(store, client=client, start_thread=False)
+        monitor.watch(URL)
+        monitor.poll_once()
+        assert monitor.list()[0]["conclusion"] == conclusion
+        assert monitor.take_notification(URL, "completed")
+        monitor.shutdown()
+        replacement = GitHubRunMonitor(store, client=client, start_thread=False)
+        replacement.watch(URL)
+        replacement.poll_once()
+        assert not replacement.take_notification(URL, "completed")
+        assert len(requests) == 1
+        replacement.shutdown()
+
+
+def test_rate_limit_pauses_other_runs_and_unavailable_run_notifies_once(tmp_path):
+    store = ChatStore(tmp_path / "runs.sqlite")
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return (httpx.Response(429, headers={"Retry-After": "120"}) if len(calls) == 1
+                else httpx.Response(404))
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        monitor = GitHubRunMonitor(store, client=client, start_thread=False)
+        other = URL.rsplit("/", 1)[0] + "/55"
+        monitor.watch(URL)
+        monitor.watch(other)
+        monitor.poll_once()
+        monitor.poll_once()
+        assert len(calls) == 1
+        with store.connect() as db:
+            db.execute("UPDATE github_poll_pause SET until=0")
+            db.execute("UPDATE watched_github_runs SET next_check=0")
+        monitor.poll_once()
+        assert monitor.take_notification(URL, "ERROR")
+        assert not monitor.take_notification(URL, "ERROR")
+        assert not monitor.take_notification(URL, "completed")
+        assert len(calls) == 3
+        monitor.shutdown()

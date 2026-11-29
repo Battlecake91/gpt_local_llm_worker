@@ -31,7 +31,13 @@ async function api(path, method="GET", body=null) {
     ...(body ? {body:JSON.stringify(body)} : {}),
     signal:AbortSignal.timeout(4500)
   });
-  if (!response.ok) throw Error("worker_http_"+response.status);
+  if (!response.ok) {
+    if (response.status === 409) {
+      const detail = (await response.json().catch(()=>null))?.detail;
+      if (typeof detail === "string" && /^[a-z_]{1,60}$/.test(detail)) throw Error(detail);
+    }
+    throw Error("worker_http_"+response.status);
+  }
   return response.json();
 }
 async function verifiedHealth() {
@@ -43,7 +49,7 @@ async function verifiedHealth() {
 function parseChat(url) {
   try {
     const u = new URL(url);
-    const match = u.hostname==="chatgpt.com" &&
+    const match = u.origin==="https://chatgpt.com" &&
       u.pathname.match(/^(?:\/c|\/g\/g-p-[a-zA-Z0-9-]+\/c)\/([a-zA-Z0-9-]+)\/?$/);
     return match ? match[1] : null;
   } catch { return null; }
@@ -71,10 +77,13 @@ async function selectedChatTab(tabId, conversationId) {
 async function deactivate(tabId) {
   const active=await enabled();
   if (!active[tabId]) return;
+  const conversationId=active[tabId];
   delete active[tabId];
   syncState.delete(tabId);
   await chrome.storage.session.set({[ACTIVE]:active});
-  await api("/v2/tabs/"+tabId,"DELETE").catch(()=>{});
+  await chrome.tabs.sendMessage(tabId,{type:"ACTIVE_REQUEST_SNAPSHOT",observe:false,conversation_id:conversationId},
+    {frameId:0}).catch(()=>{});
+  await api("/v2/tabs/"+tabId+"?conversation_id="+encodeURIComponent(conversationId),"DELETE").catch(()=>{});
 }
 async function reconcileTab(tabId, conversationId) {
   tabId=Number(tabId);
@@ -86,8 +95,9 @@ async function reconcileTab(tabId, conversationId) {
     return syncState.get(tabId);
   }
   let result;
+  const request = {type:"ACTIVE_REQUEST_SNAPSHOT",observe:true,conversation_id:conversationId};
   try {
-    result=await chrome.tabs.sendMessage(tabId,{type:"ACTIVE_REQUEST_SNAPSHOT"});
+    result=await chrome.tabs.sendMessage(tabId,request,{frameId:0});
   } catch(e) {
     // A ChatGPT tab opened before the extension was installed/reloaded has no
     // content receiver. Bootstrap only this explicitly enabled and validated tab.
@@ -99,7 +109,7 @@ async function reconcileTab(tabId, conversationId) {
         throw Error("tab_closed_or_changed");
       await chrome.scripting.executeScript({target:{tabId},
         files:["extractor.js","bridge.js"]});
-      result=await chrome.tabs.sendMessage(tabId,{type:"ACTIVE_REQUEST_SNAPSHOT"});
+      result=await chrome.tabs.sendMessage(tabId,request,{frameId:0});
     } catch(recoveryError) {
       setSync(tabId,"content_script_not_loaded",
         String(recoveryError.message||recoveryError).slice(0,150));
@@ -114,8 +124,12 @@ async function reconcileTab(tabId, conversationId) {
     setSync(tabId,"conversation_mismatch");
     return syncState.get(tabId);
   }
+  if (inFlight.has(tabId)) return {status:"busy"};
+  if ((await enabled())[tabId] !== conversationId) return {status:"disabled"};
+  if (inFlight.has(tabId)) return {status:"busy"};
   inFlight.add(tabId);
   try {
+    await selectedChatTab(tabId,conversationId);
     const data=result.snapshot;
     if(!Array.isArray(data.messages)) throw Error("invalid_snapshot_messages");
     await api("/v2/snapshot","POST",{...data,tab_id:tabId});
@@ -131,6 +145,46 @@ async function reconcileAll() {
   await Promise.all(Object.entries(active).map(
     ([tab,conv])=>reconcileTab(tab,conv)));
 }
+
+async function outboundOrigin(msg) {
+  const tab = await selectedChatTab(msg.tab_id,msg.conversation_id);
+  if ((await enabled())[tab.id] !== msg.conversation_id) throw Error("chat_not_enabled");
+  return tab;
+}
+
+async function sendOutbound(msg) {
+  const tab = await outboundOrigin(msg);
+  if (!/^[a-f0-9]{32}$/.test(msg.job_id || "") ||
+      !/^[a-f0-9-]{36}$/.test(msg.document_nonce || "") ||
+      typeof msg.text !== "string" || !msg.text.trim() || msg.text.length > 8000)
+    throw Error("invalid_draft");
+  const current = await chrome.tabs.sendMessage(tab.id,{type:"ACTIVE_REQUEST_SNAPSHOT"},{frameId:0})
+    .catch(()=>null);
+  if (current?.snapshot?.document_nonce !== msg.document_nonce ||
+      current.snapshot.conversation_id !== msg.conversation_id) throw Error("document_changed");
+  if (current.snapshot.generating) throw Error("generation_active");
+  const route = {tab_id:tab.id,conversation_id:msg.conversation_id,document_nonce:msg.document_nonce};
+  const path = "/v2/outbound/" + msg.job_id;
+  const claim = await api(path + "/claim","POST",{...route,text:msg.text});
+  let receipt;
+  try {
+    await outboundOrigin(msg);
+    receipt = await chrome.tabs.sendMessage(tab.id,{type:"ACTIVE_SEND_DRAFT",
+      job:{...route,job_id:msg.job_id,text:claim.text,message_id:claim.message_id,
+        answer_sha256:claim.answer_sha256}},{frameId:0});
+    if (receipt?.status !== "SENT" && receipt?.status !== "FAILED")
+      throw Error("delivery_uncertain");
+  } catch (error) {
+    receipt = {status:"FAILED",error:error.message === "tab_closed_or_changed" ?
+      error.message : "delivery_uncertain"};
+  }
+  try {
+    await api(path + "/receipt","POST",{...receipt,claim_id:claim.claim_id});
+  } catch {
+    throw Error("delivery_uncertain");
+  }
+  return {ok:true,...receipt};
+}
 chrome.alarms.create("active-chat-sync",{periodInMinutes:0.5});
 chrome.alarms.onAlarm.addListener(a=>{
   if(a.name==="active-chat-sync")void reconcileAll();
@@ -143,11 +197,14 @@ chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
   else if (change.url) {
     void enabled().then(a=>{if(a[tabId] && a[tabId]!==parseChat(change.url))return deactivate(tabId);});
   }
+  if (change.status === "complete") {
+    void enabled().then(a=>{if(a[tabId]) return reconcileTab(tabId,a[tabId]);}).catch(()=>{});
+  }
 });
 chrome.runtime.onMessage.addListener((msg,sender,reply)=>{
   (async()=>{
     if (msg.type === "ACTIVE_CHAT_SNAPSHOT") {
-      if (!sender.tab?.id || !sender.tab.url ||
+      if (!sender.tab?.id || !sender.tab.url || (sender.frameId ?? 0) !== 0 ||
           !parseChat(sender.tab.url)) return {ok:false,error:"unauthorized_tab"};
       const tabId=sender.tab.id, active=await enabled();
       if (active[tabId]!==msg.snapshot?.conversation_id ||
@@ -155,6 +212,7 @@ chrome.runtime.onMessage.addListener((msg,sender,reply)=>{
       if (inFlight.has(tabId)) return {ok:true,status:"busy"};
       inFlight.add(tabId);
       try {
+        await selectedChatTab(tabId,active[tabId]);
         const data=msg.snapshot;
         if (!Array.isArray(data.messages)) return {ok:false,error:"invalid_snapshot"};
         await api("/v2/snapshot","POST",{...data,tab_id:tabId});
@@ -166,8 +224,21 @@ chrome.runtime.onMessage.addListener((msg,sender,reply)=>{
         throw e;
       } finally {inFlight.delete(tabId);}
     }
-    if (!sender.url?.startsWith(chrome.runtime.getURL("popup.html")))
+    if (sender.url !== chrome.runtime.getURL("popup.html"))
       return {ok:false,error:"popup_only"};
+    if (msg.type === "ACTIVE_OUTBOUND_PREVIEW") {
+      const tab = await outboundOrigin(msg);
+      const result = await api("/v2/outbound/"+tab.id+"/"+encodeURIComponent(msg.conversation_id));
+      return {ok:true,draft:result.draft};
+    }
+    if (msg.type === "ACTIVE_OUTBOUND_CONFIRM") return await sendOutbound(msg);
+    if (msg.type === "ACTIVE_OUTBOUND_CANCEL") {
+      const tab = await outboundOrigin(msg);
+      const result = await api("/v2/outbound/"+tab.id+"/"+encodeURIComponent(msg.conversation_id));
+      if (!/^[a-f0-9]{32}$/.test(msg.job_id || "") || result.draft?.job_id !== msg.job_id)
+        throw Error("draft_not_current");
+      return await api("/v2/outbound/"+msg.job_id+"/cancel","POST");
+    }
     if (msg.type==="ACTIVE_GET") {
       const active=await enabled();
       const tabs=await listChatTabs();

@@ -5,7 +5,8 @@ const vm=require("node:vm");
 const path=require("node:path");
 const source=fs.readFileSync(path.join(__dirname,"../extension-active/background.js"),"utf8");
 
-function setup({serverExtensionId="a".repeat(32),snapshotResponse=null,missingReceiver=false}={}) {
+function setup({serverExtensionId="a".repeat(32),snapshotResponse=null,missingReceiver=false,
+                outboundResponse, apiResponse}={}) {
   const listeners={},store={local:{bridgeToken:"x".repeat(64)},session:{}};
   const tabs=[
     {id:11,windowId:1,active:true,title:"Andere Seite",url:"https://example.org/"},
@@ -35,7 +36,9 @@ function setup({serverExtensionId="a".repeat(32),snapshotResponse=null,missingRe
     tabs:{
       query:async()=>tabs,
       get:async id=>tabs.find(t=>t.id===id)||null,
-      sendMessage:async()=>{
+      sendMessage:async(id,message)=>{
+        messages.push({id,message});
+        if(message.type==="ACTIVE_SEND_DRAFT") return outboundResponse?.();
         if(missingReceiver && injections.length===0)throw Error("Receiving end does not exist");
         return snapshotResponse;
       },
@@ -52,15 +55,17 @@ function setup({serverExtensionId="a".repeat(32),snapshotResponse=null,missingRe
   };
   const requests=[];
   const injections=[];
+  const messages=[];
   const fetch=async(uri,options)=>{
     requests.push({uri,options});
-    return {ok:true,json:async()=>({ok:true,extension_id:serverExtensionId})};
+    return apiResponse?.(uri,options) ||
+      {ok:true,json:async()=>({ok:true,extension_id:serverExtensionId})};
   };
   vm.runInNewContext(source,{chrome,fetch,URL,AbortSignal,
     setTimeout,console});
   const invoke=(msg,sender={url:chrome.runtime.getURL("popup.html")})=>
     new Promise(resolve=>listeners.message(msg,sender,result=>resolve(result)));
-  return {tabs,store,requests,injections,invoke,listeners,chrome};
+  return {tabs,store,requests,injections,invoke,listeners,chrome,messages};
 }
 
 test("popup enumerates open chats across all windows without active-tab assumptions",async()=>{
@@ -164,4 +169,64 @@ test("nonactive chat can never trigger content script injection",async()=>{
   const result=await h.invoke({type:"ACTIVE_SYNC_NOW",tab_id:33,conversation_id:"chat-333"});
   assert.equal(result.ok,false);
   assert.equal(h.injections.length,0);
+});
+
+const nonce="1".repeat(36);
+const draft={job_id:"2".repeat(32),document_nonce:nonce,text:"Manueller Entwurf"};
+const route={tab_id:22,conversation_id:"chat-222"};
+
+function outboundFixture(outboundResponse, onClaim) {
+  let claimed=false;
+  const h=setup({
+    snapshotResponse:{snapshot:{conversation_id:"chat-222",document_nonce:nonce,
+      generating:false,messages:[]}},
+    outboundResponse,
+    apiResponse:uri=>{
+      if(uri.endsWith("/claim")) {
+        if(claimed) return {ok:false,status:409,json:async()=>({detail:"draft_not_current"})};
+        claimed=true;
+        onClaim?.(h);
+        return {ok:true,json:async()=>({claim_id:"3".repeat(32),text:draft.text})};
+      }
+      if(uri.endsWith("/22/chat-222")) return {ok:true,json:async()=>({draft})};
+    },
+  });
+  h.store.session.activeTabs={22:"chat-222",33:"chat-333"};
+  return h;
+}
+
+test("preview alone and a page message cannot claim or dispatch a draft",async()=>{
+  const h=outboundFixture();
+  const preview=await h.invoke({type:"ACTIVE_OUTBOUND_PREVIEW",...route});
+  assert.equal(preview.draft.job_id,draft.job_id);
+  const confirm=await h.invoke({type:"ACTIVE_OUTBOUND_CONFIRM",...route,...draft},
+    {url:"https://chatgpt.com/c/chat-222",tab:{id:22}});
+  assert.equal(confirm.error,"popup_only");
+  assert.equal(h.requests.some(r=>r.uri.endsWith("/claim")),false);
+  assert.equal(h.messages.length,0);
+});
+
+test("confirmed draft is dispatched once to the originating tab and records its receipt",async()=>{
+  const h=outboundFixture(()=>({status:"SENT",observed_message_id:"new-u1"}));
+  const confirm={type:"ACTIVE_OUTBOUND_CONFIRM",...route,...draft};
+  assert.equal((await h.invoke(confirm)).status,"SENT");
+  assert.equal((await h.invoke(confirm)).error,"draft_not_current");
+  const sends=h.messages.filter(item=>item.message.type==="ACTIVE_SEND_DRAFT");
+  assert.equal(sends.length,1);
+  assert.equal(sends[0].id,22);
+  assert.equal(JSON.parse(h.requests.find(r=>r.uri.endsWith("/receipt")).options.body).observed_message_id,"new-u1");
+});
+
+test("navigation after claim and a broken content channel write failed receipts",async()=>{
+  for (const [outbound, onClaim, expected] of [
+    [()=>({status:"SENT"}), h=>{h.tabs[1].url="https://chatgpt.com/c/chat-333";}, "tab_closed_or_changed"],
+    [()=>{throw Error("disconnected");}, undefined, "delivery_uncertain"],
+  ]) {
+    const h=outboundFixture(outbound,onClaim);
+    const result=await h.invoke({type:"ACTIVE_OUTBOUND_CONFIRM",...route,...draft});
+    assert.equal(result.status,"FAILED");
+    assert.equal(result.error,expected);
+    if(onClaim)assert.equal(h.messages.some(m=>m.message.type==="ACTIVE_SEND_DRAFT"),false);
+    assert.equal(JSON.parse(h.requests.find(r=>r.uri.endsWith("/receipt")).options.body).status,"FAILED");
+  }
 });

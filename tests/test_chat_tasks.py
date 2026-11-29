@@ -34,10 +34,11 @@ def messages(last_text="Bitte den NAS-Befehl überprüfen"):
     ]
 
 
-def snapshot(tab=19, reply="Fertig", suffix="1", complete=True, generating=False):
+def snapshot(tab=19, reply="Fertig", suffix="1", complete=True, generating=False, observed=False):
     return ChatSnapshot.model_validate({
         "tab_id": tab, "conversation_id": "chat-123" if tab==19 else "chat-456",
         "title": "Test chat", "generating": generating,
+        "completed_message_id": "a"+suffix if observed else None,
         "messages": [
             {"role": "user", "message_id": "u"+suffix,
              "text": "Prüfe meinen NAS-ZFS-Pool", "complete": True},
@@ -231,12 +232,13 @@ def test_new_completed_answers_are_classified_once_and_tabs_independent():
             try:
                 engine.tick()
                 assert len(engine.ledger.list())==0
-                store.put(snapshot(tab=19,suffix="2",reply="Bitte die Datei hochladen."))
-                store.put(snapshot(tab=27,suffix="2",reply="Bitte die Datei hochladen."))
+                store.put(snapshot(tab=19,suffix="2",reply="Bitte die Datei hochladen.",observed=True))
+                store.put(snapshot(tab=27,suffix="2",reply="Bitte die Datei hochladen.",observed=True))
                 engine.tick()
                 wait_for(lambda: len([r for r in engine.ledger.list()
                                      if r["status"]=="DONE"])==2)
                 assert len(calls)==2
+                store.put(snapshot(tab=19,suffix="2",reply="Bitte die Datei hochladen.",observed=True))
                 for _ in range(6):
                     engine.tick()
                 assert len(calls)==2
@@ -258,7 +260,7 @@ def test_first_completed_answer_after_observed_generation_is_automatically_class
             try:
                 engine.tick()  # First ever observation occurs during generation.
                 assert engine.ledger.list() == []
-                store.put(snapshot(suffix="2", complete=True, generating=False))
+                store.put(snapshot(suffix="2", complete=True, generating=False, observed=True))
                 engine.tick()
                 wait_for(lambda: engine.ledger.list() and
                          engine.ledger.list()[0]["status"] == "DONE")
@@ -283,7 +285,7 @@ def test_incomplete_and_generating_snapshots_never_enqueue():
                 assert not engine.enqueue(19,manual=True)
                 assert engine.ledger.list()==[]
                 assert calls==[]
-                store.put(snapshot(suffix="2",complete=True,generating=False))
+                store.put(snapshot(suffix="2",complete=True,generating=False,observed=True))
                 engine.tick()
                 wait_for(lambda: len([r for r in engine.ledger.list()
                                      if r["status"]=="DONE"])==1)
@@ -332,3 +334,99 @@ def test_stale_chat_results_are_not_presented_as_actionable():
                 assert engine.ledger.list()[0]["action"]==""
             finally:
                 engine.shutdown()
+
+
+def structured(action, **fields):
+    return {"action": action, "title": "Aufgabe", "reason": "Grund",
+            "summary": "Ziel der Aufgabe", "required_input": None,
+            "suggested_next_step": "Nächster Schritt", "commands": [], "risk": None, **fields}
+
+
+def test_command_analysis_preserves_full_powershell_and_ordered_bash(tmp_path):
+    powershell = "Get-Service | Where-Object Status -eq Running"
+    bash = "uptime\nfree -h\nsystemctl status jellyfin"
+    answer = f"Auf dem NAS prüfen:\n```powershell\n{powershell}\n```\n```bash\n{bash}\n```"
+    decision = structured("REVIEW_COMMAND", commands=[bash, powershell], risk="LOW")
+    with client_with_answer(decision, []) as client:
+        result = ChatTaskClassifier(profile(tmp_path), client, allowed_hosts={"nas"}).classify(messages(answer))
+    assert [(command.shell, command.text, command.risk) for command in result.commands] == [
+        ("powershell", powershell, "LOW"), ("bash", bash, "LOW")]
+    assert result.target == "nas"
+    assert result.requires_user_approval
+
+
+@pytest.mark.parametrize(("command", "expected"), [
+    ("sudo systemctl status jellyfin", "HIGH"), ("Remove-Item ./data", "HIGH"),
+    ("helper --inspect", "UNKNOWN"), ("uptime > output", "UNKNOWN"),
+    ("systemctl restart jellyfin", "MEDIUM"),
+])
+def test_model_cannot_lower_deterministic_risk(tmp_path, command, expected):
+    decision = structured("REVIEW_COMMAND", commands=[command], risk="LOW")
+    with client_with_answer(decision, []) as client:
+        result = ChatTaskClassifier(profile(tmp_path), client).classify(messages(
+            f"```shell\n{command}\n```"))
+    assert result.commands[0].risk == expected
+    assert result.commands[0].risk_reason
+
+
+@pytest.mark.parametrize("invented_or_partial", ["reboot", "uptime"])
+def test_rejects_invented_and_partial_commands(tmp_path, invented_or_partial):
+    decision = structured("REVIEW_COMMAND", commands=[invented_or_partial], risk="LOW")
+    with client_with_answer(decision, []) as client:
+        with pytest.raises(ClassificationError, match="not_verbatim"):
+            ChatTaskClassifier(profile(tmp_path), client).classify(messages("```bash\nuptime\nfree -h\n```"))
+
+
+@pytest.mark.parametrize(("command", "expected"), [
+    ("ssh operator@nas uptime", "nas"),
+    ("ssh operator@elsewhere uptime", None),
+    ("ssh -p 22 operator@nas uptime", "nas"),
+    ("ssh -o HostName=elsewhere operator@nas uptime", None),
+])
+def test_ssh_target_requires_an_unambiguous_configured_alias(tmp_path, command, expected):
+    decision = structured("REVIEW_COMMAND", commands=[command], risk="LOW")
+    with client_with_answer(decision, []) as client:
+        result = ChatTaskClassifier(profile(tmp_path), client, allowed_hosts={"nas"}).classify(messages(
+            f"```bash\n{command}\n```"))
+    assert result.target == expected
+    assert result.commands[0].shell == "ssh"
+    assert result.commands[0].risk != "LOW"
+
+
+@pytest.mark.parametrize(("action", "answer", "required"), [
+    ("CONTINUE_REQUIRED", "Die Analyse steht. Als Nächstes können wir den Treiber testen.", None),
+    ("USER_INPUT_REQUIRED", "Teste den Treiber auf deinem Rechner.", "Testergebnis mitteilen"),
+])
+def test_checkpoint_and_actual_input_are_distinct(tmp_path, action, answer, required):
+    records = []
+    with client_with_answer(structured(action, required_input=required), records) as client:
+        decision = ChatTaskClassifier(profile(tmp_path), client).classify(messages(answer))
+    assert (decision.action, decision.required_input) == (action, required)
+    assert "Prefer USER_INPUT_REQUIRED" in json.loads(records[0].content)["messages"][0]["content"]
+
+
+def test_restart_ignores_history_and_selected_analysis_uses_only_its_prefix(tmp_path):
+    store = ChatStore(tmp_path / "test.sqlite")
+    old = snapshot(suffix="old", reply="Historisch")
+    newer = snapshot(suffix="new", reply="Anderer Auftrag")
+    store.put(newer.model_copy(update={"messages": old.messages + newer.messages}))
+    records = []
+    answer = structured("NO_ACTION")
+    with client_with_answer(answer, records) as client:
+        engine = ChatTaskEngine(store, ChatTaskClassifier(profile(tmp_path), client))
+        try:
+            engine.tick()
+            assert not engine.ledger.list()
+            user, previous = store.messages(19)[:2]
+            for message, accepted in [(user, False), (previous, True)]:
+                assert engine.enqueue(19, manual=True, conversation_id="chat-123",
+                                      message_key=(message["message_id"], message["sha256"])) is accepted
+            wait_for(lambda: engine.ledger.list()[0]["status"] == "DONE")
+            context = json.loads(json.loads(records[0].content)["messages"][1]["content"])["conversation"]
+            assert context[-1]["text"] == "Historisch"
+            assert engine.ledger.list()[0]["message_id"] == "aold"
+            store.remove(19)
+            with store.connect() as db:
+                assert db.execute("SELECT answer_text FROM chat_tasks").fetchone() == ("Historisch",)
+        finally:
+            engine.shutdown()

@@ -43,6 +43,11 @@
         element.classList?.contains('cm-content') || element.classList?.contains('view-lines')) return fencedCode(element);
     let body = nodes(element).map(render).join('');
     if (!nodes(element).length) body = element.innerText ?? element.textContent ?? '';
+    if (tag === 'A') {
+      const href = element.getAttribute?.('href') || '';
+      if (/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/actions\/runs\/[1-9][0-9]{0,18}\/?$/.test(href))
+        return body === href ? href : '[' + body + '](' + href + ')';
+    }
     if (tag === 'CODE') return `\`${body}\``;
     if (tag === 'STRONG' || tag === 'B') return `**${body}**`;
     if (tag === 'EM' || tag === 'I') return `*${body}*`;

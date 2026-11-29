@@ -1,11 +1,11 @@
 """Bind a GitHub Actions run URL to an Ollama WAIT_GITHUB_ACTIONS task.
 
-Only exact links in the completed assistant answer qualify. The user must
-approve the proposed link explicitly before any network polling starts.
+Exact links in the completed answer or its preceding assistant context qualify.
+Monitoring a proposal requires explicit user approval.
 """
 from __future__ import annotations
 
-import re
+import json
 import threading
 import time
 
@@ -13,25 +13,11 @@ from worker.github_run_monitor import GitHubMonitorError, parse_run_url, extract
 from worker.chat_tasks import identity
 
 
-LINK = re.compile(r"https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/actions/runs/[1-9][0-9]{0,18}/?")
-
-
 def find_run_url(answer: str) -> tuple[str | None, str]:
     """Return exactly one unique valid run URL; never guess an ambiguous link."""
-    urls = set()
-    for match in LINK.finditer(answer):
-        before = answer[match.start()-1:match.start()] if match.start() else ""
-        after = answer[match.end():match.end()+1]
-        if before and (before.isalnum() or before in "/@._-"):
-            continue
-        if after and (after.isalnum() or after in "/?&#"):
-            continue
-        try:
-            urls.add(parse_run_url(match.group()).url)
-        except GitHubMonitorError:
-            continue
+    urls = extract_run_urls(answer)
     if len(urls) == 1:
-        return next(iter(urls)), "unique_assistant_run_link"
+        return urls[0], "unique_assistant_run_link"
     return None, "ambiguous_run_links" if urls else "no_run_link_in_last_answer"
 
 
@@ -40,17 +26,19 @@ class TaskRunLinks:
         self.store, self.monitor = store, monitor
         self.lock = threading.RLock()
         with store.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
             db.execute("""CREATE TABLE IF NOT EXISTS task_github_runs (
                 task_id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL,
                 tab_id INTEGER NOT NULL, answer_sha256 TEXT NOT NULL,
                 url TEXT NOT NULL, approved INTEGER NOT NULL DEFAULT 0,
                 created_at REAL NOT NULL, approved_at REAL
             )""")
+            if "chat_title" not in {row[1] for row in db.execute("PRAGMA table_info(task_github_runs)")}:
+                db.execute("ALTER TABLE task_github_runs ADD COLUMN chat_title TEXT NOT NULL DEFAULT ''")
 
     def propose(self, task: dict, chat: dict, messages: list[dict]) -> bool:
         if (task["action"] != "WAIT_GITHUB_ACTIONS" or task["status"] != "DONE"
                 or not chat["online"] or chat["generating"]
-                or chat["tab_id"] != task["tab_id"]
                 or chat["conversation_id"] != task["conversation_id"]
                 or not messages or messages[-1]["role"] != "assistant"
                 or not messages[-1]["complete"]
@@ -67,18 +55,24 @@ class TaskRunLinks:
                 return False
             url = model_url
         else:
+            if task.get("run_resolution") is not None:
+                return False
             url, _ = find_run_url(messages[-1]["text"])
             if not url:
                 return False
         with self.lock, self.store.connect() as db:
-            existing = db.execute("SELECT url FROM task_github_runs WHERE task_id=?",
+            existing = db.execute("SELECT url,approved,tab_id FROM task_github_runs WHERE task_id=?",
                                   (task["task_id"],)).fetchone()
-            if existing:
+            if existing and existing[1]:
                 return existing[0] == url
+            if existing and existing[0] == url and existing[2] == chat["tab_id"]:
+                return True
             db.execute("""INSERT INTO task_github_runs
-                (task_id,conversation_id,tab_id,answer_sha256,url,created_at)
-                VALUES (?,?,?,?,?,?)""", (task["task_id"], task["conversation_id"],
-                    task["tab_id"], messages[-1]["sha256"], url, time.time()))
+                (task_id,conversation_id,tab_id,answer_sha256,url,created_at,chat_title)
+                VALUES (?,?,?,?,?,?,?) ON CONFLICT(task_id) DO UPDATE SET
+                url=excluded.url,tab_id=excluded.tab_id,chat_title=excluded.chat_title
+                WHERE approved=0""", (task["task_id"], task["conversation_id"],
+                    chat["tab_id"], messages[-1]["sha256"], url, time.time(), chat.get("title", "")))
         return True
 
     def get(self, task_id: str) -> dict | None:
@@ -91,37 +85,55 @@ class TaskRunLinks:
         return {"task_id":row[0], "conversation_id":row[1], "tab_id":row[2],
                 "answer_sha256":row[3], "url":row[4], "approved":bool(row[5])}
 
-    def approve(self, task_id: str, *, expected_url: str) -> str:
+    def approve(self, task_id: str, *, expected_url: str, tab_id: int | None = None) -> str:
         """Require live, matching chat and exact displayed URL at approval time."""
-        link = self.get(task_id)
-        if link is None or link["url"] != expected_url:
-            raise GitHubMonitorError("proposal_missing_or_changed")
-        chat = next((c for c in self.store.list()
-                     if c["tab_id"] == link["tab_id"] and c["online"]
-                     and c["conversation_id"] == link["conversation_id"]
-                     and not c["generating"]), None)
-        if chat is None:
-            raise GitHubMonitorError("origin_chat_not_active")
-        messages = self.store.messages(link["tab_id"])
-        if (not messages or not messages[-1]["complete"]
-                or messages[-1]["role"] != "assistant"
-                or identity(link["conversation_id"], messages[-1]) != task_id
-                or messages[-1]["sha256"] != link["answer_sha256"]
-                or link["url"] not in {
-                    url for message in messages if message["role"] == "assistant"
-                    for url in extract_run_urls(message["text"])
-                }):
-            raise GitHubMonitorError("origin_answer_changed")
-        with self.lock, self.store.connect() as db:
-            task = db.execute("SELECT status,action FROM chat_tasks WHERE task_id=?",
+        with self.store.lock, self.lock, self.store.connect() as db:
+            link = self.get(task_id)
+            if link is None or link["url"] != expected_url:
+                raise GitHubMonitorError("proposal_missing_or_changed")
+            tab_id = tab_id if tab_id is not None else link["tab_id"]
+            chat = next((c for c in self.store.list()
+                         if c["tab_id"] == tab_id and c["online"]
+                         and c["conversation_id"] == link["conversation_id"]
+                         and not c["generating"]), None)
+            if chat is None:
+                raise GitHubMonitorError("origin_chat_not_active")
+            messages = self.store.messages(tab_id, conversation_id=link["conversation_id"], online=True)
+            context = []
+            for message in messages:
+                context.append(message)
+                if (message["role"] == "assistant" and message["complete"] and
+                        identity(link["conversation_id"], message) == task_id):
+                    break
+            else:
+                raise GitHubMonitorError("origin_answer_changed")
+            if expected_url not in {url for message in context if message["role"] == "assistant"
+                                    for url in extract_run_urls(message["text"])}:
+                raise GitHubMonitorError("origin_answer_changed")
+            db.execute("BEGIN IMMEDIATE")
+            task = db.execute("SELECT status,action,github_run_url,analysis_details FROM chat_tasks WHERE task_id=?",
                               (task_id,)).fetchone()
-            if not task or task != ("DONE", "WAIT_GITHUB_ACTIONS"):
+            if not task or task[:2] != ("DONE", "WAIT_GITHUB_ACTIONS"):
                 raise GitHubMonitorError("task_not_awaiting_github")
-            # The monitor is authorized only through this explicit GUI action.
-            result = self.monitor.watch(expected_url)
+            if task[2] != expected_url and (task[2] is not None or json.loads(task[3]).get("run_resolution")):
+                raise GitHubMonitorError("proposal_missing_or_changed")
+            result = parse_run_url(expected_url).url
+            if link["approved"]:
+                return result
+            self.monitor.enroll(db, result, restart_inactive=True)
             db.execute("""UPDATE task_github_runs SET approved=1,
-                approved_at=? WHERE task_id=?""", (time.time(), task_id))
+                approved_at=?,tab_id=?,chat_title=? WHERE task_id=? AND approved=0""",
+                (time.time(), tab_id, chat["title"], task_id))
+        self.monitor.wakeup.set()
         return result
+
+    def origins(self, url: str) -> list[str]:
+        with self.store.connect() as db:
+            rows = db.execute("""SELECT link.chat_title,link.conversation_id,task.message_id
+                FROM task_github_runs link LEFT JOIN chat_tasks task USING(task_id)
+                WHERE link.url=? AND link.approved=1 ORDER BY link.approved_at""", (url,)).fetchall()
+        return [f"{title or conversation} ({conversation}) · Nachricht {message or 'unbekannt'}"
+                for title, conversation, message in rows]
 
     def latest_approved_for_conversation(self, conversation_id: str) -> dict | None:
         """Latest user-approved GitHub run for the selected conversation only."""
@@ -135,5 +147,5 @@ class TaskRunLinks:
         link = self.get(task_id)
         if link is None:
             return None
-        run = next((r for r in self.monitor.list() if r["url"] == link["url"]), None)
+        run = next(iter(self.monitor.list(link["url"])), None)
         return {**link, "run": run}

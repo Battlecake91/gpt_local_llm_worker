@@ -85,8 +85,8 @@ def test_gui_chat_message_analysis_navigation(tmp_path):
                 raise RuntimeError("historical_assistant_task_not_retrieved")
             if "Keine Folgeaktion" not in win.message_list.item(1).text():
                 raise RuntimeError("history_message_status_not_plain_language")
-            if win.approve_run.isVisible() or win.analyze_button.isVisible():
-                raise RuntimeError("historical_answer_must_not_receive_fresh_approval")
+            if win.approve_run.isVisible() or not win.analyze_button.isVisible():
+                raise RuntimeError("historical_answer_should_offer_manual_analysis")
 
             # Preserve manual message selection through background refresh.
             win.refresh()
@@ -107,6 +107,8 @@ def test_gui_chat_message_analysis_navigation(tmp_path):
             self.processEvents()
             if win.message_list.count() != 4:
                 raise RuntimeError("return_to_original_chat_failed")
+            if win.message_list.currentRow() != 1:
+                raise RuntimeError("return_to_chat_lost_message_selection")
             win.message_list.setCurrentRow(3)
             self.processEvents()
             if not win.analyze_button.isVisible():

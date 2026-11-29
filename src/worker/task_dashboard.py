@@ -10,6 +10,7 @@ ACTION_LABELS = {
     "WAIT_GITHUB_ACTIONS": "GitHub-Workflow",
     "REVIEW_COMMAND": "Befehl zur Prüfung",
     "USER_INPUT_REQUIRED": "Benutzereingabe",
+    "CONTINUE_REQUIRED": "ChatGPT wartet auf die Fortsetzung",
     "NO_ACTION": "Keine weitere Aktion",
 }
 
@@ -58,14 +59,19 @@ def task_view(task: dict | None, link: dict | None) -> dict:
     if action != "WAIT_GITHUB_ACTIONS":
         result["headline"] = ACTION_LABELS.get(action, "Antwort analysiert")
         if action == "USER_INPUT_REQUIRED":
-            result["next_step"] = "Die benötigte Eingabe oder Freigabe steht in der ChatGPT-Antwort."
+            result["next_step"] = task.get("required_input") or "Die benötigte Eingabe steht in der ChatGPT-Antwort."
+            if task.get("suggested_next_step"):
+                result["next_step"] += "\nAnschließend " + task["suggested_next_step"]
+        elif action == "CONTINUE_REQUIRED":
+            result["next_step"] = task.get("suggested_next_step") or "Du kannst die Arbeit in ChatGPT fortsetzen."
         elif action == "REVIEW_COMMAND":
-            result["next_step"] = "Befehl erkannt, aber SSH-Ausführung ist noch nicht implementiert."
+            result["next_step"] = "Befehl prüfen. Ausführung noch nicht verfügbar."
         return result
 
     result["headline"] = "GitHub-Workflow erkannt"
     if not link:
-        result["workflow"] = "Kein belegbarer GitHub-Run zugeordnet"
+        result["workflow"] = ("Mehrere mögliche GitHub-Runs" if task.get("run_resolution") == "ambiguous"
+                              else "Kein belegbarer GitHub-Run zugeordnet")
         result["next_step"] = (
             "Ollama hat keinen überprüfbaren Run-Link zugeordnet. "
             "Die Analyse kann erneut gestartet werden."
@@ -78,7 +84,7 @@ def task_view(task: dict | None, link: dict | None) -> dict:
     run = link.get("run")
     approved = link.get("approved", False)
 
-    if run and run.get("status") == "completed":
+    if approved and run and run.get("status") == "completed":
         conclusion = (run.get("conclusion") or "unbekannt").upper()
         if conclusion == "SUCCESS":
             result["headline"] = "GitHub-Workflow erfolgreich"
@@ -90,9 +96,9 @@ def task_view(task: dict | None, link: dict | None) -> dict:
     elif approved:
         if run and run.get("status") == "ERROR":
             result["headline"] = "GitHub-Abfrage fehlgeschlagen"
-            result["next_step"] = (
-                "Überwachung bleibt aktiv. Fehlerdetails unter „Diagnose“ prüfen."
-            )
+            result["next_step"] = ("Der Worker versucht die Abfrage später erneut."
+                                   if run.get("active") else
+                                   "Überwachung beendet. Details stehen in der Run-Übersicht.")
             result["workflow"] = url + "\nAPI-Fehler: " + (run.get("error") or "unbekannt")
         else:
             state = (run.get("status") if run else "PENDING")

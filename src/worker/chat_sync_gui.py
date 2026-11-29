@@ -1,7 +1,4 @@
-"""PySide6 desktop GUI for opted-in chats and advisory Ollama tasks.
-
-No action modules, GitHub polling, SSH execution, or automatic browser send.
-"""
+"""PySide6 desktop GUI for opted-in chats, advisory tasks and manual drafts."""
 from __future__ import annotations
 
 import argparse
@@ -14,13 +11,15 @@ from pathlib import Path
 import uvicorn
 
 from worker.chat_sync import ChatStore, create_app
+from worker.chat_outbound import OutboxError
 from worker.chat_gui_pairing import (
     PairingConfigError, default_config_dir, load_pairing,
 )
 from worker.chat_task_classifier import ChatTaskClassifier
 from worker.chat_tasks import ChatTaskEngine, ACTIONS_REQUIRING_USER, identity
-from worker.github_run_monitor import GitHubMonitorError, GitHubRunMonitor, extract_run_urls, parse_run_url
+from worker.github_run_monitor import GitHubMonitorError, GitHubRunMonitor, parse_run_url
 from worker.github_task_links import TaskRunLinks
+from worker.operator_review_gui import load_local_targets
 from worker.task_dashboard import task_view
 from worker.message_presentation import message_status
 
@@ -38,13 +37,14 @@ def main():
         "LOCALAPPDATA", str(Path.home()))) / "gpt-local-llm-worker" / "active-chats.sqlite3")
     parser.add_argument("--ollama-profiles", type=Path, default=Path(os.environ.get(
         "LOCALAPPDATA", str(Path.home()))) / "gpt-local-llm-worker" / "ollama-profiles.json")
+    parser.add_argument("--targets", type=Path, help="Existing SSH allowlist for advisory review")
     args = parser.parse_args()
 
     try:
         from PySide6.QtCore import Qt, QTimer, QUrl
         from PySide6.QtGui import QDesktopServices, QFont
         from PySide6.QtWidgets import (
-            QApplication, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
+            QApplication, QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
             QListWidget, QMainWindow, QPushButton, QScrollArea, QSplitter,
             QStyle, QSystemTrayIcon, QTextEdit, QVBoxLayout, QWidget,
         )
@@ -58,8 +58,14 @@ def main():
             reset_token=args.reset_bridge_token)
     except (PairingConfigError, OSError) as exc:
         parser.error("Bridge-Konfiguration: " + str(exc))
+    allowed_hosts = set()
+    if args.targets is not None:
+        try:
+            allowed_hosts = set(load_local_targets(args.targets))
+        except (ValueError, OSError) as exc:
+            parser.error("SSH-Zielliste: " + str(exc))
     store = ChatStore(args.db)
-    classifier = ChatTaskClassifier(args.ollama_profiles)
+    classifier = ChatTaskClassifier(args.ollama_profiles, allowed_hosts=allowed_hosts)
     tasks = ChatTaskEngine(store, classifier)
     github_monitor = GitHubRunMonitor(store)
     run_links = TaskRunLinks(store, github_monitor)
@@ -83,6 +89,7 @@ def main():
             self.selected_task = None
             self.selected_message_key = None
             self.selected_chat_identity = None
+            self.message_selection = {}
             self.setObjectName("chatTasksWindow")
 
             root = QWidget()
@@ -177,7 +184,13 @@ def main():
             self.next_action.setObjectName("nextAction")
             detail_layout.addWidget(self.next_action)
 
-            self.analyze_button = QPushButton("Diese letzte Assistentenantwort analysieren")
+            self.review_details = QTextEdit()
+            self.review_details.setObjectName("commandReview")
+            self.review_details.setReadOnly(True)
+            self.review_details.setFont(QFont("Consolas", 10))
+            self.review_details.setMinimumHeight(180)
+            detail_layout.addWidget(self.review_details)
+            self.analyze_button = QPushButton("Ausgewählte ChatGPT-Antwort analysieren")
             self.analyze_button.setObjectName("analyzeSelectedMessage")
             self.analyze_button.clicked.connect(self.analyze_selected)
             self.analyze_button.setEnabled(False)
@@ -201,6 +214,16 @@ def main():
             self.open_run_button.clicked.connect(self.open_selected_run)
             self.open_run_button.setVisible(False)
             detail_layout.addWidget(self.open_run_button)
+
+            self.outbound_status = QLabel("")
+            self.outbound_status.setWordWrap(True)
+            detail_layout.addWidget(self.outbound_status)
+            self.new_draft = QPushButton("Nachricht an diesen Chat entwerfen")
+            self.new_draft.clicked.connect(self.create_draft)
+            detail_layout.addWidget(self.new_draft)
+            self.cancel_draft = QPushButton("Entwurf verwerfen")
+            self.cancel_draft.clicked.connect(self.discard_draft)
+            detail_layout.addWidget(self.cancel_draft)
 
             # A checkable QGroupBox disables children but does not hide them.
             # Put each section in a dedicated container and actually collapse it.
@@ -241,6 +264,9 @@ def main():
             self.github_unwatch_button = QPushButton("Überwachung beenden")
             self.github_unwatch_button.clicked.connect(self.unwatch_run)
             github_buttons.addWidget(self.github_unwatch_button)
+            manual_open = QPushButton("Öffnen")
+            manual_open.clicked.connect(self.open_listed_run)
+            github_buttons.addWidget(manual_open)
             github_content_layout.addLayout(github_buttons)
             self.github_runs = QListWidget()
             self.github_runs.setMinimumHeight(100)
@@ -265,9 +291,18 @@ def main():
                 self.github_content.setVisible)
             self.technical_content.hide()
             self.github_content.hide()
+            for label in (self.message_reference, self.analysis_explanation, self.next_action,
+                          self.proposed_run, self.outbound_status):
+                label.setTextFormat(Qt.PlainText)
 
             self.model_status = QLabel("Systemstatus: Ollama noch nicht geprüft")
             layout.addWidget(self.model_status, 0)
+            self.notified_run_url = None
+            self.open_notified_run = QPushButton("Gemeldeten Run öffnen")
+            self.open_notified_run.clicked.connect(lambda: QDesktopServices.openUrl(
+                QUrl(self.notified_run_url)) if self.notified_run_url else None)
+            self.statusBar().addPermanentWidget(self.open_notified_run)
+            self.open_notified_run.hide()
             self.tray = None
             if QSystemTrayIcon.isSystemTrayAvailable():
                 self.tray = QSystemTrayIcon(
@@ -287,8 +322,6 @@ def main():
                 child.setVisible(checked)
 
         def on_chat_selected(self, _index):
-            self.selected_chat_identity = None
-            self.selected_message_key = None
             self.github_message.clear()
             self.github_message.hide()
             self.refresh()
@@ -297,6 +330,8 @@ def main():
             item = self.message_list.currentItem()
             if item:
                 self.selected_message_key = item.data(Qt.UserRole)
+                if self.selected_chat_identity:
+                    self.message_selection[self.selected_chat_identity] = self.selected_message_key
             self.render_selected()
 
         def refresh(self):
@@ -336,27 +371,18 @@ def main():
             changed_chat = identity_key != self.selected_chat_identity
             if changed_chat:
                 self.selected_chat_identity = identity_key
-                self.selected_message_key = None
+                self.selected_message_key = self.message_selection.get(identity_key)
 
-            self.messages_data = store.messages(tab) if chat else []
-            self.all_chat_tasks = [
-                task for task in tasks.ledger.list(
-                    {chat["conversation_id"]} if chat else set())
-                if chat and task["tab_id"] == tab
-            ]
+            self.messages_data = store.messages(tab, conversation_id=chat["conversation_id"]) if chat else []
+            self.all_chat_tasks = tasks.ledger.list({chat["conversation_id"]} if chat else set())
+            if chat and chat["online"] and not chat["generating"]:
+                waits = {task["task_id"]: task for task in self.all_chat_tasks
+                         if task["status"] == "DONE" and task["action"] == "WAIT_GITHUB_ACTIONS"}
+                for index, message in enumerate(self.messages_data):
+                    task = waits.get(identity(chat["conversation_id"], message))
+                    if task:
+                        run_links.propose(task, chat, self.messages_data[:index + 1])
             self.refresh_message_list(changed_chat)
-            # Proposals originate only from the latest completed response.
-            if (chat and chat["online"] and not chat["generating"]
-                    and self.messages_data):
-                last = self.messages_data[-1]
-                if last["role"] == "assistant" and last["complete"]:
-                    latest_id = identity(chat["conversation_id"], last)
-                    current = next((task for task in self.all_chat_tasks
-                                    if task["task_id"] == latest_id
-                                    and task["status"] == "DONE"
-                                    and task["action"] == "WAIT_GITHUB_ACTIONS"), None)
-                    if current:
-                        run_links.propose(current, chat, self.messages_data)
             self.render_selected()
             self.render_github_runs()
             self.notify_user_tasks()
@@ -375,14 +401,14 @@ def main():
             old_keys = [self.message_list.item(i).data(Qt.UserRole)
                         for i in range(self.message_list.count())]
             previous = self.selected_message_key
-            if keys != old_keys:
+            if keys != old_keys or changed_chat:
                 self.message_list.blockSignals(True)
                 self.message_list.clear()
                 for m in self.messages_data:
                     self.message_list.addItem("")
                     self.message_list.item(self.message_list.count() - 1).setData(
                         Qt.UserRole, (m["message_id"], m["sha256"]))
-                if not changed_chat and previous in keys:
+                if previous in keys:
                     target = keys.index(previous)
                 else:
                     target = len(keys) - 1
@@ -441,15 +467,17 @@ def main():
                     f'  |  Absender: {role}')
                 if self.messages.toPlainText() != message["text"]:
                     self.messages.setPlainText(message["text"])
-            latest = bool(chat and message and self.messages_data
-                          and message == self.messages_data[-1])
-            analyze_ok = bool(latest and chat["online"] and not chat["generating"]
+            analyze_ok = bool(chat and message and chat["online"] and not chat["generating"]
                               and message["role"] == "assistant" and message["complete"])
             self.analyze_button.setVisible(analyze_ok)
             self.analyze_button.setEnabled(analyze_ok and
                                            not (task and task["status"] in ("QUEUED", "ANALYZING")))
 
             link = run_links.status(task["task_id"]) if task else None
+            if link and not link["approved"] and (task["status"] != "DONE" or
+                    task["action"] != "WAIT_GITHUB_ACTIONS" or
+                    (task.get("run_resolution") and task.get("github_run_url") != link["url"])):
+                link = None
             if message is None:
                 headline, explanation, step = (
                     "Keine Nachricht", "Wähle einen Chat und dann eine Nachricht.",
@@ -466,16 +494,13 @@ def main():
                 headline, explanation, step = (
                     "Noch keine Analyse für diese Antwort",
                     "Ältere Antworten werden nicht rückwirkend automatisch analysiert.",
-                    "Wähle die neueste Antwort oder prüfe eine bereits analysierte Nachricht.")
+                    "Die ausgewählte Antwort kann manuell analysiert werden.")
             else:
                 state = task_view(task, link)
                 headline = state["headline"]
-                explanation = (task["reason"] or
-                               "Keine Begründung von Ollama gespeichert.")
+                explanation = "\n".join(part for part in (
+                    task.get("summary"), task["reason"]) if part) or "Keine Begründung gespeichert."
                 step = state["next_step"]
-                if not latest and state["can_approve"]:
-                    step = ("Historische Antwort: die GitHub-Freigabe ist nur für "
-                            "die letzte unveränderte ChatGPT-Antwort möglich.")
             self.overview.setText(headline)
             # Color encodes a verified outcome, not the Ollama DONE status.
             if (link and link["approved"] and link["run"]
@@ -500,6 +525,20 @@ def main():
             else:
                 self.analysis_source.setText("")
             self.next_action.setText(step)
+            is_review = bool(task and task["action"] == "REVIEW_COMMAND" and task["status"] == "DONE")
+            if is_review:
+                target = task.get("target")
+                text = ["Zielsystem — " + (target if target in allowed_hosts else "ungeklärt")]
+                text.extend(
+                    f'{command["shell"]} · {command["risk"]} · {command["risk_reason"]}\n{command["text"]}'
+                    for command in task.get("commands", ())
+                )
+                if not task.get("commands"):
+                    text.append("Erneut analysieren, um die Originalbefehle zu übernehmen.")
+                contents = "\n\n".join(text)
+                if self.review_details.toPlainText() != contents:
+                    self.review_details.setPlainText(contents)
+            self.review_details.setVisible(is_review)
 
             if task:
                 state = task_view(task, link)
@@ -520,9 +559,11 @@ def main():
                 details = "Keine Klassifikation für diese Nachricht gespeichert."
             if self.task_details.toPlainText() != details:
                 self.task_details.setPlainText(details)
-            self.github_heading.setVisible(bool(link))
-            self.proposed_run.setVisible(bool(link))
+            show_run = bool(link or (task and task["action"] == "WAIT_GITHUB_ACTIONS"))
+            self.github_heading.setVisible(show_run)
+            self.proposed_run.setVisible(show_run)
             self.analysis_source.setVisible(bool(task))
+            self.render_draft(chat, message)
             # Avoid old runs appearing as if they belong to an unrelated
             # selected answer. Global run history stays in manual management.
 
@@ -551,19 +592,30 @@ def main():
             for i, run in enumerate(self.github_data):
                 result = (run["conclusion"] or run["status"]).upper()
                 state = "Aktiv" if run["active"] else "Beendet"
-                message = (f'{result} | {state} | {run["name"] or "GitHub Actions"}'
-                           f'\n{run["url"]}')
+                origins = run_links.origins(run["url"])
+                message = "\n".join([f'{result} | {state} | {run["name"] or "GitHub Actions"}',
+                                     run["url"], *origins])
                 item = self.github_runs.item(i)
                 if item.text() != message:
                     item.setText(message)
-            if self.tray is not None:
-                for run in self.github_data:
-                    if (run["status"] == "completed" and not run["notified"]):
-                        self.tray.showMessage(
-                            "GitHub Actions: " + (run["conclusion"] or "abgeschlossen"),
-                            run["name"] or run["url"],
-                            QSystemTrayIcon.Information, 8000)
-                        github_monitor.mark_notified(run["url"])
+            for run in reversed(self.github_data):
+                if run["status"] not in ("completed", "ERROR") or run["active"]:
+                    continue
+                delivered = run["notified"] if run["status"] == "completed" else run["error_notified"]
+                if delivered or not github_monitor.take_notification(run["url"], run["status"]):
+                    continue
+                result = {"success": "erfolgreich", "failure": "fehlgeschlagen",
+                          "cancelled": "abgebrochen", "ERROR": "Überwachung fehlgeschlagen"
+                          }.get(run["conclusion"] or run["status"], run["conclusion"] or "abgeschlossen")
+                address = parse_run_url(run["url"])
+                origin = "\n".join(run_links.origins(run["url"])) or "Manuell hinzugefügt"
+                description = f'{address.owner}/{address.repo} · {run["name"] or "Workflow"} · Run {address.run_id}'
+                self.notified_run_url = address.url
+                self.open_notified_run.show()
+                self.statusBar().showMessage(f"GitHub Actions · {result} · {description} · {origin}", 20000)
+                if self.tray is not None:
+                    self.tray.showMessage("GitHub Actions · " + result, description + "\n" + origin,
+                                          QSystemTrayIcon.Information, 8000)
 
         def open_selected_run(self):
             if not self.selected_task:
@@ -579,16 +631,16 @@ def main():
 
         def approve_selected_run(self):
             chat, message, task = self.selected_context()
-            if not (chat and message and task and message == self.messages_data[-1]
+            if not (chat and message and task
                     and message["role"] == "assistant" and message["complete"]
                     and chat["online"] and not chat["generating"]):
-                self.set_github_feedback("Freigabe abgelehnt: Nachricht ist nicht die aktuelle abgeschlossene Antwort.")
+                self.set_github_feedback("Freigabe abgelehnt. Die ausgewählte Antwort muss abgeschlossen sein.")
                 return
             link = run_links.get(task["task_id"])
             if not link or link["approved"]:
                 return
             try:
-                run_links.approve(task["task_id"], expected_url=link["url"])
+                run_links.approve(task["task_id"], expected_url=link["url"], tab_id=chat["tab_id"])
             except GitHubMonitorError as exc:
                 self.set_github_feedback("Freigabe abgelehnt: " + str(exc))
                 return
@@ -626,27 +678,98 @@ def main():
             self.set_github_feedback("Überwachung beendet.")
             self.render_github_runs()
 
+        def open_listed_run(self):
+            item = self.github_runs.currentItem()
+            if item:
+                QDesktopServices.openUrl(QUrl(parse_run_url(item.data(Qt.UserRole)).url))
+
+        def render_draft(self, chat, message):
+            self.current_draft = (store.outbox.latest(chat["tab_id"], chat["conversation_id"],
+                                                     message["message_id"], message["sha256"])
+                                  if chat and message else None)
+            draft = self.current_draft
+            state = draft["status"] if draft else ""
+            self.new_draft.setVisible(bool(chat and message and message["complete"]))
+            self.new_draft.setEnabled(bool(chat and chat["online"] and state not in {
+                "AWAITING_APPROVAL", "SENDING"}))
+            self.cancel_draft.setVisible(state == "AWAITING_APPROVAL")
+            description = {
+                "AWAITING_APPROVAL": "Entwurf wartet auf Prüfung und Bestätigung im Brave-Popup.",
+                "SENDING": "Brave prüft den Versand im Ursprungs-Chat.",
+                "SENT": "Neuer Chatbeitrag im Ursprungs-Chat bestätigt.",
+                "FAILED": "Versand fehlgeschlagen.",
+                "CANCELLED": "Entwurf verworfen.",
+            }.get(state, "")
+            if state == "FAILED":
+                description += " " + {
+                    "tab_closed_or_changed": "Der Tab wurde geschlossen oder der Chat gewechselt.",
+                    "document_changed": "Der Tab oder die Ursprungsnachricht wurde geändert.",
+                    "origin_message_changed": "Die ursprüngliche Nachricht wurde geändert.",
+                    "generation_active": "ChatGPT schreibt gerade.",
+                    "composer_not_empty": "Im Ziel-Chat steht bereits ein Entwurf.",
+                    "composer_unavailable": "Eingabefeld nicht verfügbar.",
+                    "send_unavailable": "Senden-Schaltfläche nicht verfügbar.",
+                    "confirmation_missing": "Kein passender Beitrag sichtbar. Ziel-Chat vor einem neuen Versuch prüfen.",
+                    "delivery_uncertain": "Status unklar. Ziel-Chat vor einem neuen Versuch prüfen.",
+                }.get(draft["error"], "")
+            self.outbound_status.setText(description)
+
+        def create_draft(self):
+            chat, message, _ = self.selected_context()
+            if not chat or not message or not message["complete"]:
+                return
+            text, confirmed = QInputDialog.getMultiLineText(
+                self, "Entwurf für ChatGPT",
+                f'Tab {chat["tab_id"]} | Chat {chat["conversation_id"]}\n'
+                'Text eingeben und anschließend in Brave prüfen.')
+            if not confirmed:
+                return
+            try:
+                if token in text:
+                    raise OutboxError("possible_secret")
+                store.outbox.create(chat["tab_id"], chat["conversation_id"],
+                                    message["message_id"], message["sha256"], text)
+            except OutboxError as exc:
+                self.outbound_status.setText({
+                    "possible_secret": "Der Text enthält mögliche Zugangsdaten.",
+                    "origin_unavailable": "Ursprungs-Chat oder Nachricht nicht verfügbar. Brave neu synchronisieren.",
+                    "existing_draft": "Für diesen Chat wartet bereits ein anderer Entwurf.",
+                }.get(str(exc), "Entwurf ist leer, zu lang oder enthält ungültige Zeichen."))
+                return
+            self.refresh()
+
+        def discard_draft(self):
+            if self.current_draft:
+                store.outbox.cancel(self.current_draft["job_id"])
+                self.refresh()
+
         def analyze_selected(self):
             chat, message, task = self.selected_context()
-            if not (chat and message and self.messages_data
-                    and message == self.messages_data[-1]
+            if not (chat and message
                     and message["role"] == "assistant" and message["complete"]
                     and chat["online"] and not chat["generating"]):
                 return
-            if not tasks.enqueue(chat["tab_id"], manual=True):
+            if not tasks.enqueue(chat["tab_id"], manual=True, conversation_id=chat["conversation_id"],
+                                 message_key=(message["message_id"], message["sha256"])):
                 self.model_status.setText("Analyse läuft bereits oder Antwort ist nicht abgeschlossen.")
             self.refresh()
 
         def notify_user_tasks(self):
-            if self.tray is None:
-                return
-            for row in self.all_chat_tasks:
+            active = {chat["conversation_id"] for chat in self.chats_data if chat["online"]}
+            for row in tasks.ledger.list(active):
                 if (row["status"] == "DONE" and not row["notified"] and
                         row["action"] in ACTIONS_REQUIRING_USER):
-                    self.tray.showMessage(
-                        "GPT Worker: " + row["title"],
-                        "Benutzereingabe erforderlich. Aufgabe in der GUI prüfen.",
-                        QSystemTrayIcon.Information, 8000)
+                    message = ({
+                        "CONTINUE_REQUIRED": "ChatGPT wartet auf die Fortsetzung.",
+                        "USER_INPUT_REQUIRED": row.get("required_input") or row["title"],
+                        "REVIEW_COMMAND": "Erkannten Befehl in der GUI prüfen.",
+                    })[row["action"]]
+                    if self.tray is not None:
+                        self.tray.showMessage(
+                            "GPT Worker · " + row["title"], message,
+                            QSystemTrayIcon.Information, 8000)
+                    else:
+                        self.statusBar().showMessage(message, 15000)
                     tasks.ledger.mark_notified(row["task_id"])
 
         def closeEvent(self, event):
