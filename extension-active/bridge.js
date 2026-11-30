@@ -14,7 +14,9 @@
   const COMPOSER = 'form[data-chatgpt-composer] [contenteditable="true"][role="textbox"],' +
     '#prompt-textarea[contenteditable="true"],[data-testid="composer-rich-text-input"][contenteditable="true"],' +
     'textarea#prompt-textarea';
-  const SEND = 'button[data-testid="send-button"],button[aria-label="Send prompt"],button[aria-label="Nachricht senden"]';
+  const SEND = 'button[data-testid="send-button"],button[aria-label="Send prompt"],' +
+    'button[aria-label="Send message"],button[aria-label="Send"],button[aria-label="Prompt senden"],' +
+    'button[aria-label="Nachricht senden"],button[aria-label="Senden"],button[aria-label="Nachricht abschicken"]';
   const MAX_MESSAGES = 500;
   const MAX_TEXT = 256000;
   const STABLE_MS = 650;
@@ -270,6 +272,23 @@
     return composers.length === 1 ? composers[0] : null;
   }
 
+  function sendButtonFor(composer) {
+    const form = composer.form || composer.closest("form");
+    const candidates = [...document.querySelectorAll(SEND + ",button#composer-submit-button")]
+      .filter(button => {
+        if (!activeButton(button) || button.matches?.(STOP)) return false;
+        const owner = button.form || button.closest("form");
+        if (owner && owner !== form) return false;
+        const known = button.getAttribute("data-testid") === "send-button";
+        const submit = button.id === "composer-submit-button" &&
+          (button.matches?.(SEND) || (form && owner === form && button.type === "submit"));
+        return known || submit || (form && owner === form && button.matches?.(SEND));
+      });
+    const composerSubmit = candidates.filter(button => button.id === "composer-submit-button");
+    const eligible = composerSubmit.length ? composerSubmit : candidates;
+    return eligible.length === 1 ? eligible[0] : null;
+  }
+
   function rememberSubmission(text) {
     const input = promptText(text);
     if (!observing || !input || stopVisible()) return;
@@ -321,19 +340,17 @@
       const before = new Set(userTurns().map(turn => turn.id).filter(Boolean));
       composer.focus();
       if (!document.execCommand("insertText", false, job.text)) return fail("composer_unavailable");
-      for (let i = 0; i < 20; i++) {
+      for (let i = 0; i < 60; i++) {
         const error = sendGuard(job);
         if (error) return fail(error);
         if (!composer.isConnected || composer !== visibleComposer() ||
             composerText(composer) !== job.text) return fail("composer_unavailable");
-        const buttons = [...(composer.closest("form") || document).querySelectorAll(SEND)]
-          .filter(button => visible(button) && !button.disabled &&
-            button.getAttribute("aria-disabled") !== "true");
-        if (buttons.length === 1) {
+        const button = sendButtonFor(composer);
+        if (button) {
           if (currentOrigin()?.text !== origin.text) return fail("origin_message_changed");
           rememberSubmission(job.text);
           clicked = true;
-          buttons[0].click();
+          button.click();
           break;
         }
         await new Promise(resolve => setTimeout(resolve, 50));

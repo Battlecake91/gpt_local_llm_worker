@@ -1,6 +1,7 @@
 """Authenticated draft/claim/receipt tests with synthetic conversations."""
 from concurrent.futures import ThreadPoolExecutor
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -151,6 +152,70 @@ def test_ci_reply_uses_only_verified_terminal_result_for_the_linked_run(tmp_path
             assert store.outbox.ready_reply(17, "chat-a") is None
     finally:
         engine.shutdown()
+
+
+def test_delegated_ci_rerun_waits_for_the_new_attempt_then_auto_replies(tmp_path):
+    store = ChatStore(tmp_path / "rerun.sqlite")
+    url = "https://github.com/acme/repo/actions/runs/123"
+    attempt = 2
+
+    def github_api(_request):
+        return httpx.Response(200, json={"id": 123, "html_url": url, "status": "completed",
+                                         "conclusion": "failure" if attempt == 2 else "success",
+                                         "run_attempt": attempt})
+    with httpx.Client(transport=httpx.MockTransport(github_api)) as client:
+        monitor = GitHubRunMonitor(store, client=client, start_thread=False)
+        links = TaskRunLinks(store, monitor)
+        engine = ChatTaskEngine(store, ContinueTask(), direct_task=links.enroll_requested)
+        try:
+            monitor.watch(url)
+            monitor.poll_once()
+            assert monitor.list(url)[0]["run_attempt"] == 2
+            assert monitor.take_notification(url, "completed")
+            store.outbox.set_auto("chat-a", True)
+            turn = reply_snapshot(prompt="Kannst du den Test erneut starten und mich bitten diesen zu überwachen?",
+                                  answer=f"Bitte überwache den folgenden CI-Workflow: {url}")
+            store.put(turn)
+            engine.tick()
+            task, = engine.ledger.list()
+            assert links.get(task["task_id"])["approved"]
+            monitor.poll_once()
+            assert monitor.list(url)[0]["status"] == "PENDING"
+            assert store.outbox.ready_reply(17, "chat-a") is None
+            attempt = 3
+            with store.connect() as db:
+                db.execute("UPDATE watched_github_runs SET next_check=0 WHERE url=?", (url,))
+            monitor.poll_once()
+            assert monitor.take_notification(url, "completed")
+            ready = store.outbox.ready_reply(17, "chat-a")
+            assert ready["text"] == "grün"
+            with store.connect() as db:
+                assert db.execute("SELECT reply_key FROM chat_outbound").fetchone()[0] == f"ci:{url}#3"
+        finally:
+            engine.shutdown()
+
+
+@pytest.mark.parametrize(("error", "retry"), [
+    ("send_unavailable", True), ("delivery_uncertain", False), ("confirmation_missing", False),
+])
+def test_manual_retry_only_when_browser_confirmed_it_did_not_click(tmp_path, error, retry):
+    store = ChatStore(tmp_path / "retry.sqlite")
+    store.put(reply_snapshot(observed=False))
+    ledger = TaskLedger(store)
+    msg = store.messages(17)[-1]
+    assert ledger.begin(17, "chat-a", msg)
+    ledger.update(identity("chat-a", msg), "DONE", ContinueTask().classify([]))
+    address = (17, "chat-a", msg["message_id"], msg["sha256"])
+    store.outbox.send_suggestion(*address, "Weiter")
+    ready = store.outbox.ready_reply(17, "chat-a")
+    claim = store.outbox.claim(ready["job_id"], DraftClaim(
+        tab_id=17, conversation_id="chat-a", document_nonce=NONCE, text="Weiter", approved_reply=True))
+    store.outbox.finish(ready["job_id"], DraftReceipt(claim_id=claim["claim_id"], status="FAILED", error=error))
+    assert store.outbox.ready_reply(17, "chat-a") is None
+    assert store.outbox.suggested_reply(*address) == ("Weiter" if retry else None)
+    if retry:
+        store.outbox.send_suggestion(*address, "Weiter")
+        assert store.outbox.ready_reply(17, "chat-a")["job_id"] != ready["job_id"]
 
 
 @pytest.fixture

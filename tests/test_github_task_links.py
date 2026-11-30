@@ -163,6 +163,14 @@ def test_completed_run_status_is_visible_for_approved_task():
     (f"Überwache {URL}.", "Ich prüfe den Run.", URL),
     (f"Prüfe den Status von {URL} und melde mir das Ergebnis.", URL, URL),
     (f"{URL} bitte um Überwachung des Jobs", URL, URL),
+    (f"{URL} bitte um üpberwachung des jobs", URL, URL),
+    ("Kannst du den Test erneut starten und mich bitten diesen zu überwachen?",
+     f"Bitte überwache den folgenden CI-Workflow: {URL}", URL),
+    ("Kannst du den Test erneut starten und mich bitten diesen nicht zu überwachen?",
+     f"CI-Workflow: {URL}", None),
+    ("Starte den Test erneut.", f"Bitte überwache den CI-Workflow: {URL}", None),
+    ("Was bedeutet es, wenn der Test mich bitten würde, ihn zu überwachen?",
+     f"Bitte überwache den CI-Workflow: {URL}", None),
     (f"{URL}/\nIch bitte um die Überwachung des Jobs", "Prüfe den Run.", URL),
     (f"{URL} bitte um Überwachung des Jobs", OTHER, None),
     (f"{URL} bitte nicht überwachen", URL, None),
@@ -194,7 +202,7 @@ def test_new_chat_request_enrolls_and_checks_already_completed_run_before_ollama
     def github_api(request):
         calls.append(request)
         return httpx.Response(200, json={"id":46179364959, "status":"completed", "conclusion":"success",
-                                        "html_url":URL, "name":"Regression tests"})
+                                        "html_url":URL, "name":"Regression tests", "run_attempt":1})
 
     store = ChatStore(tmp_path / "chat.sqlite")
     snapshot = snap(f"Bitte überwachen: [{URL}]({URL})")

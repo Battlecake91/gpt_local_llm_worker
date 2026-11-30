@@ -193,13 +193,14 @@ class ChatOutbox:
             return None
         task_id, action, details = task
         if action == "WAIT_GITHUB_ACTIONS":
-            run = db.execute("""SELECT l.url,r.conclusion FROM task_github_runs l
+            run = db.execute("""SELECT l.url,r.conclusion,r.run_attempt FROM task_github_runs l
                 JOIN watched_github_runs r USING(url)
                 WHERE l.task_id=? AND l.conversation_id=? AND l.approved=1
                   AND r.status='completed' AND r.conclusion IN ('success','failure')""",
                 (task_id, conversation_id)).fetchone()
             if run:
-                return "ci:" + run[0], {"success": "grün", "failure": "rot"}[run[1]]
+                key = "ci:" + run[0] + (f"#{run[2]}" if run[2] > 1 else "")
+                return key, {"success": "grün", "failure": "rot"}[run[1]]
         if action == "CONTINUE_REQUIRED":
             analysis = json.loads(details)
             if (not analysis.get("required_input") and not analysis.get("requires_user_approval")
@@ -210,17 +211,18 @@ class ChatOutbox:
         return None
 
     @staticmethod
-    def available(db, conversation_id, reply_key):
+    def available(db, conversation_id, reply_key, *, retry_unsent=False):
         return not db.execute("""SELECT 1 FROM chat_outbound WHERE conversation_id=? AND
-            (reply_key=? OR status IN ('AWAITING_APPROVAL','READY','SENDING'))""",
-            (conversation_id, reply_key)).fetchone()
+            (status IN ('AWAITING_APPROVAL','READY','SENDING') OR
+             (reply_key=? AND NOT (? AND status='FAILED' AND error='send_unavailable')))""",
+            (conversation_id, reply_key, retry_unsent)).fetchone()
 
     def suggested_reply(self, tab_id, conversation_id, message_id, sha):
         with self.transaction() as db:
             turn = self.latest_turn(db, tab_id, conversation_id)
             if turn and turn[2:4] == (message_id, sha):
                 proposal = self.proposal(db, conversation_id, turn)
-                if proposal and self.available(db, conversation_id, proposal[0]):
+                if proposal and self.available(db, conversation_id, proposal[0], retry_unsent=True):
                     return proposal[1]
         return None
 
@@ -241,8 +243,11 @@ class ChatOutbox:
             if not turn or turn[2:4] != (message_id, sha):
                 raise OutboxError("origin_unavailable")
             proposal = self.proposal(db, conversation_id, turn)
-            if not proposal or expected_text != proposal[1] or not self.available(db, conversation_id, proposal[0]):
+            if (not proposal or expected_text != proposal[1]
+                    or not self.available(db, conversation_id, proposal[0], retry_unsent=True)):
                 raise OutboxError("suggestion_not_current")
+            db.execute("""UPDATE chat_outbound SET reply_key=NULL WHERE conversation_id=? AND reply_key=?
+                AND status='FAILED' AND error='send_unavailable'""", (conversation_id, proposal[0]))
             self.insert_reply(db, tab_id, conversation_id, turn, proposal, automatic=False)
 
     def ready_reply(self, tab_id, conversation_id):

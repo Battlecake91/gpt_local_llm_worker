@@ -18,7 +18,7 @@ MONITOR = r"(?:überwach\w*|beobacht\w*|verfolg\w*|monitor\w*|watch|await)"
 DIRECT_REQUEST = re.compile(
     rf"^(?:(?:bitte|please)\s+)?(?:"
     rf"(?:überwache?|beobachte?|verfolge?|monitor|monitore|watch|await|warte\s+auf|wait\s+for)\b|"
-    r"(?:ich\s+)?bitte\s+um\s+(?:die\s+|das\s+)?(?:überwachung|beobachtung|verfolgung|monitoring)\b|"
+    r"(?:ich\s+)?bitte\s+um\s+(?:die\s+|das\s+)?(?:[üu]p?berwachung|ueberwachung|beobachtung|verfolgung|monitoring)\b|"
     rf"(?:(?:kannst|könntest|sollst|würdest)\s+du|(?:can|could|would)\s+you)\b.{{0,250}}\b{MONITOR}\b|"
     rf"(?:den|diesen|folgenden)\b.{{0,250}}\b{MONITOR}\b(?=\s*(?:[.!?:]|und\b|$))|"
     rf"beauftrage\s+den\s+worker\b.{{0,320}}\b(?:{MONITOR}|prüf\w*)\b|"
@@ -28,6 +28,15 @@ DIRECT_REQUEST = re.compile(
     re.IGNORECASE,
 )
 CI_CONTEXT = re.compile(r"\b(?:ci|github|workflow|run|build|job)\b", re.IGNORECASE)
+DELEGATED_REQUEST = re.compile(
+    rf"^(?:bitte\s+)?(?:kannst|könntest|würdest)\s+du\s+"
+    rf".{{0,125}}\b(?:test|ci|workflow|run|build|job)\b.{{0,160}}"
+    rf"\b(?:mich|uns)\s+(?:darum\s+)?bitten?\b.{{0,95}}\b{MONITOR}\b", re.IGNORECASE,
+)
+RERUN_REQUEST = re.compile(
+    r"\b(?:(?:erneut|noch\s*mal|noch\s+einmal|neu)\s+(?:start\w*|gestart\w*|ausführ\w*|ausfuehr\w*)|"
+    r"(?:re-?run|run\s+again))\b", re.IGNORECASE,
+)
 NON_REQUEST = re.compile(
     r"\b(?:nicht|kein(?:e[nmrs]?)?|ohne|never|without|do not|don['’]t|hypothetisch|hypothetical|"
     r"beispiel|example)\b", re.IGNORECASE,
@@ -55,11 +64,12 @@ def requested_run_url(prompt: str, answer: str) -> str | None:
             if request.startswith(url) and request[len(url):].startswith((" ", "/ ")):
                 request = request[len(url):].removeprefix("/").lstrip()
                 break
-    if not DIRECT_REQUEST.match(request) or NON_REQUEST.search(request):
+    delegated = DELEGATED_REQUEST.match(request) and CI_CONTEXT.search(answer)
+    if not (DIRECT_REQUEST.match(request) or delegated) or NON_REQUEST.search(request):
         return None
     if not user_urls and re.search(r"https?://", request, re.IGNORECASE):
         return None
-    if not (user_urls or CI_CONTEXT.search(request)):
+    if not (user_urls or CI_CONTEXT.search(request) or delegated):
         return None
     urls = set(user_urls) | set(extract_run_urls(answer))
     return next(iter(urls)) if len(urls) == 1 else None
@@ -103,7 +113,8 @@ class TaskRunLinks:
                  prompt["text"])).fetchone()
             if origin is None or not TaskLedger.insert(db, tab_id, conversation_id, answer):
                 return False
-            self.monitor.enroll(db, url, retry_error=True)
+            self.monitor.enroll(db, url, retry_error=True, refresh_legacy=True,
+                                rerun=bool(RERUN_REQUEST.search(prompt["text"])))
             db.execute("""INSERT INTO task_github_runs
                 (task_id,conversation_id,tab_id,answer_sha256,url,approved,created_at,approved_at,chat_title)
                 VALUES (?,?,?,?,?,1,?,?,?)""",
@@ -200,7 +211,8 @@ class TaskRunLinks:
             result = parse_run_url(expected_url).url
             if link["approved"]:
                 return result
-            self.monitor.enroll(db, result, restart_inactive=True)
+            rerun = len(context) >= 2 and context[-2]["role"] == "user" and RERUN_REQUEST.search(context[-2]["text"])
+            self.monitor.enroll(db, result, restart_inactive=True, refresh_legacy=True, rerun=bool(rerun))
             db.execute("""UPDATE task_github_runs SET approved=1,
                 approved_at=?,tab_id=?,chat_title=? WHERE task_id=? AND approved=0""",
                 (time.time(), tab_id, chat["title"], task_id))

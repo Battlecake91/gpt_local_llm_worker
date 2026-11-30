@@ -614,6 +614,8 @@ def main():
                                      run["url"], *origins])
                 if run["error"] == "github_run_unavailable":
                     message += "\nRun nicht abrufbar. Bei einem privaten Repository GitHub-Anmeldung prüfen."
+                elif run["error"] == "github_rerun_not_found":
+                    message += "\nGitHub hat keinen neuen Versuch für diesen Run gemeldet."
                 item = self.github_runs.item(i)
                 if item.text() != message:
                     item.setText(message)
@@ -631,6 +633,8 @@ def main():
                 description = f'{address.owner}/{address.repo} · {run["name"] or "Workflow"} · Run {address.run_id}'
                 if run["error"] == "github_run_unavailable":
                     description += "\nRun nicht abrufbar. Bei einem privaten Repository GitHub-Anmeldung prüfen."
+                elif run["error"] == "github_rerun_not_found":
+                    description += "\nGitHub hat keinen neuen Versuch für diesen Run gemeldet."
                 self.notified_run_url = address.url
                 self.open_notified_run.show()
                 self.statusBar().showMessage(f"GitHub Actions · {result} · {description} · {origin}", 20000)
@@ -744,7 +748,7 @@ def main():
                     "generation_active": "ChatGPT schreibt gerade.",
                     "composer_not_empty": "Im Ziel-Chat steht bereits ein Entwurf.",
                     "composer_unavailable": "Eingabefeld nicht verfügbar.",
-                    "send_unavailable": "Senden-Schaltfläche nicht verfügbar.",
+                    "send_unavailable": "Senden-Schaltfläche nicht verfügbar. Der Vorschlag kann erneut gesendet werden.",
                     "confirmation_missing": "Kein passender Beitrag sichtbar. Ziel-Chat vor einem neuen Versuch prüfen.",
                     "delivery_uncertain": "Status unklar. Ziel-Chat vor einem neuen Versuch prüfen.",
                 }.get(draft["error"], "")

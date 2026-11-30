@@ -82,3 +82,5 @@ Ein in Qt angelegter Entwurf startet in `AWAITING_APPROVAL`. `GET /v2/outbound/{
 
 Bridge 0.2.4 fragt per authentifiziertem `POST /v2/outbound/{tab_id}/{conversation_id}/ready` eine fest vorgegebene Antwort für den aktiv synchronisierten Chat ab. Die Outbox speichert sie als `READY`, wenn der Nutzer den Vorschlag angeklickt oder für einen neu beobachteten Abschluss im Chat Autoantwort aktiviert hat. Der Claim setzt dafür `approved_reply: true`, verlangt den unveränderten Text und liefert `latest_only: true`. Die Erweiterung prüft den neuesten vollständigen Assistentenbeitrag unmittelbar vor dem Klick. Der bestehende Receipt bestätigt auch diese Antworten. Ein verbrauchter Claim wird bei unklarem Versandstatus nicht erneut gesendet.
 
+Bridge 0.2.5 berücksichtigt auch lokalisierte Composer-Sendeknöpfe und einen eindeutig erkannten Submit-Knopf außerhalb des Eingabeformulars. Ein erneuter Klick in Qt kann nach `send_unavailable` einen neuen Claim anfordern, weil Brave bei diesem Status keinen Sendeklick ausgeführt hat. CI-Antworten sind je ermitteltem GitHub-`run_attempt` eindeutig.
+

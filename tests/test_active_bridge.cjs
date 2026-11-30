@@ -8,7 +8,7 @@ const {createHash,webcrypto}=require("node:crypto");
 const source=fs.readFileSync(path.join(__dirname,"../extension-active/bridge.js"),"utf8");
 
 function build({generating=false,conversation="abc-123", withComposer=false, echo=true,
-                snapshotReply=()=>({ok:true}), stopLabel="Stoppen"}={}) {
+                snapshotReply=()=>({ok:true}), stopLabel="Stoppen", sendVariant="test-id"}={}) {
   let answer="```bash\nzpool status\n```", answerID="turn-2:assistant", now=0, clicks=0;
   let historical, currentUser, actions=false, stopDisabled=false, mutate;
   const timers=[];
@@ -34,10 +34,15 @@ function build({generating=false,conversation="abc-123", withComposer=false, ech
   const intervals=[];
   const events={};
   const newUsers=[];
+  const form={querySelectorAll:()=>[]};
   const composer={...stop,tagName:"TEXTAREA",value:"",isConnected:true,
-    focus:()=>{document.activeElement=composer;},closest:()=>null,getAttribute:()=>null,
+    focus:()=>{document.activeElement=composer;},
+    closest:selector=>sendVariant==="test-id" || selector!=="form" ? null : form,getAttribute:()=>null,
     contains:node=>node===composer};
-  const sendButton={...stop,getAttribute:()=>null,click:()=>{
+  const sendButton={...stop,id:sendVariant==="test-id" ? "" : "composer-submit-button",
+    getAttribute:key=>key==="data-testid" && sendVariant==="test-id" ? "send-button" : null,
+    matches:selector=>sendVariant==="localized" && selector.includes('aria-label="Prompt senden"'),
+    click:()=>{
     clicks++;
     const text=composer.value;
     composer.value="";
@@ -57,7 +62,7 @@ function build({generating=false,conversation="abc-123", withComposer=false, ech
       if(selector.includes("stop-button"))return generating && selector.includes(stopLabel)?
         [{...stop,disabled:stopDisabled}]:[];
       if(selector.includes("#prompt-textarea"))return withComposer?[composer]:[];
-      if(selector.includes("send-button"))return [sendButton];
+      if(selector.includes("send-button"))return sendVariant==="missing" ? [] : [sendButton];
       if(selector.includes("data-content-search-unit-key") && selector.includes("assistant"))
         return currentUser ? [user,historical,currentUser,assistant] : [user,assistant];
       if(selector.includes("data-content-search-unit-key") && selector.includes("user"))
@@ -368,6 +373,23 @@ test("preauthorized reply can only follow the latest complete assistant turn",as
     answer_sha256:createHash("sha256").update(latest.text).digest("hex")});
   assert.equal(receipt.status,"SENT");
   assert.equal(h.clicks(),1);
+});
+
+test("a localized composer send control outside the form receives the reply exactly once",async()=>{
+  const h=build({withComposer:true,sendVariant:"localized"});
+  h.getSnapshot(true);
+  h.advance();
+  const origin=h.getSnapshot().messages.at(-1);
+  const reply={...job,text:"rot",latest_only:true,message_id:origin.message_id,
+    answer_sha256:createHash("sha256").update(origin.text).digest("hex")};
+  const receipt=await h.send(reply);
+  assert.equal(receipt.status,"SENT",receipt.error);
+  assert.equal(h.clicks(),1);
+  const absent=build({withComposer:true,sendVariant:"missing"});
+  absent.getSnapshot(true);
+  assert.equal((await absent.send(job)).error,"send_unavailable");
+  assert.equal(absent.clicks(),0);
+  assert.equal(absent.composer.value,"");
 });
 
 test("wrong chat, reload, generation, absent composer and unconfirmed click are not successful",async()=>{

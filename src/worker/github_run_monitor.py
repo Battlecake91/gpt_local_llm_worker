@@ -111,7 +111,7 @@ def read_run_with_cli(address: RunAddress) -> dict | None:
         result = subprocess.run(
             [executable, "api", "--hostname", "github.com", "--method", "GET",
              f"repos/{address.owner}/{address.repo}/actions/runs/{address.run_id}",
-             "--jq", "{id,status,conclusion,html_url,name}"],
+             "--jq", "{id,status,conclusion,html_url,name,run_attempt}"],
             env={**os.environ, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1",
                  "GH_NO_EXTENSION_UPDATE_NOTIFIER": "1", "GH_DEBUG": ""},
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -165,8 +165,12 @@ def read_run(address: RunAddress, *, client: httpx.Client | None = None) -> dict
     if not isinstance(html_url, str) or parse_run_url(html_url) != address:
         raise GitHubMonitorError("unexpected_github_run_url")
     name = data.get("name")
+    attempt = data.get("run_attempt")
+    if attempt is not None and (type(attempt) is not int or not 1 <= attempt < 2**31):
+        raise GitHubMonitorError("invalid_github_run_attempt")
     return {"status": status, "conclusion": conclusion,
-            "name": name[:160] if isinstance(name, str) else "GitHub Actions"}
+            "name": name[:160] if isinstance(name, str) else "GitHub Actions",
+            "run_attempt": attempt or 0}
 
 
 class GitHubRunMonitor:
@@ -190,7 +194,7 @@ class GitHubRunMonitor:
                 notified INTEGER NOT NULL DEFAULT 0
             )""")
             columns = {row[1] for row in db.execute("PRAGMA table_info(watched_github_runs)")}
-            for name in ("error_notified", "failures"):
+            for name in ("error_notified", "failures", "run_attempt", "minimum_attempt", "rerun_deadline"):
                 if name not in columns:
                     db.execute(f"ALTER TABLE watched_github_runs ADD COLUMN {name} INTEGER NOT NULL DEFAULT 0")
             db.execute("""CREATE TABLE IF NOT EXISTS github_poll_pause (
@@ -209,12 +213,22 @@ class GitHubRunMonitor:
         return address.url
 
     @staticmethod
-    def enroll(db, url: str, *, restart_inactive: bool = False, retry_error: bool = False):
+    def enroll(db, url: str, *, restart_inactive: bool = False, retry_error: bool = False,
+               rerun: bool = False, refresh_legacy: bool = False):
         db.execute("""INSERT OR IGNORE INTO watched_github_runs
                     (url,status,name) VALUES (?, 'PENDING', '')""", (url,))
+        if rerun:
+            db.execute("""UPDATE watched_github_runs SET active=1,status='PENDING',conclusion=NULL,
+                next_check=0,error='',failures=0,notified=0,error_notified=0,
+                minimum_attempt=max(2,run_attempt+1),rerun_deadline=?
+                WHERE url=? AND active=0 AND status IN ('completed','ERROR')""",
+                (time.time() + 300, url))
+        elif refresh_legacy:
+            db.execute("""UPDATE watched_github_runs SET active=1,status='PENDING',conclusion=NULL,next_check=0
+                WHERE url=? AND active=0 AND status='completed' AND run_attempt=0""", (url,))
         if restart_inactive or retry_error:
             db.execute("""UPDATE watched_github_runs SET active=1, status='PENDING',
-                next_check=0, error='', failures=0, error_notified=0
+                next_check=0, error='', failures=0, error_notified=0,minimum_attempt=0,rerun_deadline=0
                 WHERE url=? AND active=0 AND (status='ERROR' OR (? AND status<>'completed'))""",
                 (url, restart_inactive))
 
@@ -228,12 +242,12 @@ class GitHubRunMonitor:
         where = " WHERE url=?" if url else ""
         with self.lock, self.store.connect() as db:
             rows = db.execute("""SELECT url,status,conclusion,name,error,checked_at,
-                active,notified,error_notified FROM watched_github_runs""" +
+                active,notified,error_notified,run_attempt FROM watched_github_runs""" +
                 where + " ORDER BY rowid DESC", (url,) if url else ()).fetchall()
         return [{
             "url": r[0], "status": r[1], "conclusion": r[2], "name": r[3],
             "error": r[4], "checked_at": r[5], "active": bool(r[6]),
-            "notified": bool(r[7]), "error_notified": bool(r[8])
+            "notified": bool(r[7]), "error_notified": bool(r[8]), "run_attempt": r[9]
         } for r in rows]
 
     def mark_notified(self, url: str):
@@ -254,10 +268,10 @@ class GitHubRunMonitor:
             pause = db.execute("SELECT until FROM github_poll_pause WHERE id=1").fetchone()
             if pause and pause[0] > now:
                 return
-            rows = db.execute("""SELECT url,failures FROM watched_github_runs
+            rows = db.execute("""SELECT url,failures,minimum_attempt,rerun_deadline FROM watched_github_runs
                 WHERE active=1 AND next_check<=?
                 ORDER BY next_check ASC LIMIT 10""", (now,)).fetchall()
-        for url, failures in rows:
+        for url, failures, minimum_attempt, deadline in rows:
             if self.stop_event.is_set():
                 return
             with self.lock, self.store.connect() as db:
@@ -282,14 +296,23 @@ class GitHubRunMonitor:
                 if retry_at:
                     break
                 continue
+            if result["run_attempt"] < minimum_attempt:
+                expired = time.time() >= deadline
+                with self.lock, self.store.connect() as db:
+                    db.execute("""UPDATE watched_github_runs SET status=?,error=?,active=?,
+                        checked_at=?,next_check=? WHERE url=? AND active=1""",
+                        ("ERROR" if expired else "PENDING", "github_rerun_not_found" if expired else "",
+                         int(not expired), time.time(), time.time() + min(self.interval, 10), url))
+                continue
             finished = result["status"] == "completed"
             with self.lock, self.store.connect() as db:
                 db.execute("""UPDATE watched_github_runs SET status=?,
                     conclusion=?, name=?, error='', checked_at=?, next_check=?,
-                    active=?, failures=0 WHERE url=? AND active=1""",
+                    active=?, failures=0,run_attempt=?,minimum_attempt=0,rerun_deadline=0
+                    WHERE url=? AND active=1""",
                     (result["status"], result["conclusion"], result["name"],
                      time.time(), time.time()+self.interval,
-                     0 if finished else 1, url))
+                     0 if finished else 1, result["run_attempt"], url))
 
     def _loop(self):
         while not self.stop_event.is_set():
