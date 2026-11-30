@@ -122,6 +122,7 @@ Der Opt-in-Analyzer `worker/ollama_analysis.py` nimmt vorhandene vollständige S
 - Inline-Text und frei stehende Zeilen kommen bei erkennbarer Terminalsyntax als Befehlsquelle infrage. Ein eindeutiger CI-Wartehinweis für einen Pull Request erhält einen PR-Wartezustand, wenn die Antwort keinen ausführbaren Befehl enthält. Die GUI kann die Checks separat von einem belegten einzelnen Workflow-Run anzeigen.
 - Das Aufgabenregister behält den Titel seiner Ursprungskonversation nach dem Schließen des Tabs. Die Desktop-Meldung zeigt den Titel, die für die Aktion bestimmte Eingabeart und die konkrete Anforderung aus der Analyse.
 - HTTP 404 bei einem Run ohne gesetztes `GITHUB_TOKEN` kann einen zweiten lesenden Abruf über die vorhandene Anmeldung der GitHub-CLI auslösen. Die Prüfung von Run-ID, URL, Status und Ergebnis gilt für beide Antworten. Ein neuer ausdrücklicher Auftrag für denselben Run kann einen früheren Abruffehler erneut prüfen.
+- Der GitHub-Monitor prüft bei aktivem Chat-Opt-in zusätzlich aktuelle PR-Farbaufträge im Hintergrund. `github_pull_checks` validiert die Checks und den Commit, bevor `TaskRunLinks` den eindeutigen Run in das vorhandene Register übernimmt. Die GitHub-Abfrage blockiert den Qt- und Web-Refresh nicht.
 
 ## Lokale Weboberfläche
 

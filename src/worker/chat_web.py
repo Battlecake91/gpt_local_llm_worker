@@ -130,7 +130,7 @@ def mount_workbench(app, runtime: ChatRuntime, port: int) -> str:
             link = runtime.links.status(task_id) if task else None
             current = bool(chat["online"] and not chat["generating"] and answer
                            and answer is latest and answer["complete"])
-        view = task_view(task, link)
+        view = task_view(task, link, pull_status=runtime.links.pull_status(task_id))
         view["can_approve"] = view["can_approve"] and current
         if chat["generating"]:
             view["headline"] = "ChatGPT antwortet"

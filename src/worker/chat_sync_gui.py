@@ -469,12 +469,14 @@ def main():
                     self.messages.setPlainText(message["text"])
             analyze_ok = bool(chat and message and chat["online"] and not chat["generating"]
                               and message["role"] == "assistant" and message["complete"])
-            direct_request = bool(task and task.get("run_resolution") in {"direct_request", "direct_follow_up"})
+            direct_request = bool(task and task.get("run_resolution") in {
+                "direct_request", "direct_follow_up", "direct_pull_request"})
             self.analyze_button.setVisible(analyze_ok and not direct_request)
             self.analyze_button.setEnabled(analyze_ok and
                                            not (task and task["status"] in ("QUEUED", "ANALYZING")))
 
             link = run_links.status(task["task_id"]) if task else None
+            pull_status = run_links.pull_status(task["task_id"]) if task else None
             if task and task.get("run_resolution") == "pull_request":
                 link = None
             if link and not link["approved"] and (task["status"] != "DONE" or
@@ -499,7 +501,7 @@ def main():
                     "Für diese Antwort wurde noch kein automatischer Analyseauftrag empfangen.",
                     "Die ausgewählte Antwort kann manuell analysiert werden.")
             else:
-                state = task_view(task, link)
+                state = task_view(task, link, pull_status=pull_status)
                 headline = state["headline"]
                 explanation = "\n".join(part for part in (
                     task.get("summary"), task["reason"]) if part) or "Keine Begründung gespeichert."
@@ -520,7 +522,9 @@ def main():
                     "palette(mid); border-radius: 6px; background: "
                     "palette(alternate-base); font-size: 14px; font-weight: 600; }")
             self.analysis_explanation.setText(explanation)
-            if direct_request:
+            if task and task.get("run_resolution") == "direct_pull_request":
+                self.analysis_source.setText("GitHub-Checks · Überwachung für diesen Chat aktiviert")
+            elif direct_request:
                 self.analysis_source.setText("Direkter Nutzerauftrag · GitHub-Überwachung automatisch aufgenommen")
             elif task:
                 if task.get("run_resolution") == "pull_request":
@@ -549,7 +553,7 @@ def main():
             self.review_details.setVisible(is_review)
 
             if task:
-                state = task_view(task, link)
+                state = task_view(task, link, pull_status=pull_status)
                 self.proposed_run.setText(state["workflow"])
                 self.approve_run.setText(state["button"])
                 self.approve_run.setVisible(state["can_approve"] and analyze_ok)

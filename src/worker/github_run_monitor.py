@@ -102,18 +102,16 @@ def parse_run_url(value: str) -> RunAddress:
     return RunAddress(match[1], match[2], int(match[3]))
 
 
-def read_run_with_cli(address: RunAddress) -> dict | None:
-    """Use an existing github.com CLI session for this exact read-only endpoint."""
+def github_cli_json(*arguments):
+    """Run a validated read-only query using the existing GitHub CLI session."""
     executable = shutil.which("gh.exe" if os.name == "nt" else "gh")
     if executable is None or not os.path.isabs(executable):
         return None
     try:
         result = subprocess.run(
-            [executable, "api", "--hostname", "github.com", "--method", "GET",
-             f"repos/{address.owner}/{address.repo}/actions/runs/{address.run_id}",
-             "--jq", "{id,status,conclusion,html_url,name,run_attempt}"],
+            [executable, *arguments],
             env={**os.environ, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1",
-                 "GH_NO_EXTENSION_UPDATE_NOTIFIER": "1", "GH_DEBUG": ""},
+                 "GH_NO_EXTENSION_UPDATE_NOTIFIER": "1", "GH_DEBUG": "", "GH_HOST": "github.com"},
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             encoding="utf-8",
@@ -123,7 +121,14 @@ def read_run_with_cli(address: RunAddress) -> dict | None:
         return None
 
 
-def read_run(address: RunAddress, *, client: httpx.Client | None = None) -> dict:
+def read_run_with_cli(address: RunAddress) -> dict | None:
+    return github_cli_json("api", "--hostname", "github.com", "--method", "GET",
+                           f"repos/{address.owner}/{address.repo}/actions/runs/{address.run_id}",
+                           "--jq", "{id,status,conclusion,html_url,name,run_attempt,head_sha}")
+
+
+def read_run(address: RunAddress, *, client: httpx.Client | None = None,
+             expected_head: str | None = None) -> dict:
     token = os.environ.get("GITHUB_TOKEN", "")
     headers = {"Accept": "application/vnd.github+json",
                "X-GitHub-Api-Version": "2022-11-28",
@@ -154,6 +159,8 @@ def read_run(address: RunAddress, *, client: httpx.Client | None = None) -> dict
         raise GitHubMonitorError("github_request_failed") from exc
     if not isinstance(data, dict) or data.get("id") != address.run_id:
         raise GitHubMonitorError("unexpected_github_run_id")
+    if expected_head is not None and data.get("head_sha") != expected_head:
+        raise GitHubMonitorError("github_run_head_mismatch")
     status = data.get("status")
     conclusion = data.get("conclusion")
     if (not isinstance(status, str) or status not in STATUSES or
@@ -184,6 +191,7 @@ class GitHubRunMonitor:
         self.lock = threading.RLock()
         self.stop_event = threading.Event()
         self.wakeup = threading.Event()
+        self.poll_pull_requests = None
         with self.store.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             db.execute("""CREATE TABLE IF NOT EXISTS watched_github_runs (
@@ -315,6 +323,11 @@ class GitHubRunMonitor:
                     (result["status"], result["conclusion"], result["name"],
                      time.time(), time.time()+self.interval,
                      0 if finished else 1, result["run_attempt"], result["run_attempt"], url))
+        if self.poll_pull_requests and not self.stop_event.is_set():
+            with self.store.connect() as db:
+                pause = db.execute("SELECT until FROM github_poll_pause WHERE id=1").fetchone()
+            if not pause or pause[0] <= time.time():
+                self.poll_pull_requests()
 
     def _loop(self):
         while not self.stop_event.is_set():

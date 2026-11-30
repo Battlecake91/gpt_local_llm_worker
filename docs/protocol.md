@@ -104,6 +104,8 @@ Mit Bridge 0.2.9 bleiben diese Links auch im Fallback für Antworten ohne erkann
 
 Bridge 0.2.10 speichert Aktivierungen als Paare aus Tab-ID und Konversation in `chrome.storage.local` unter `activeTabs`. Ein vorhandener Eintrag aus dem Sitzungsspeicher wird bei der ersten Initialisierung übernommen. Das Popup verwendet `ACTIVE_ENABLE` für den aktuellen Tab. Die Wiederaufnahme prüft weiter Tab und Konversation.
 
+Für eine aktuelle CI-Farbmeldung kann der Worker bei aktiviertem Chat-Opt-in den belegten Pull Request lesend über die GitHub-CLI abfragen. Die Check-URLs müssen auf einen eindeutigen Run im selben Repository zeigen und der Run muss zum von GitHub gemeldeten PR-Commit passen. Die Zuordnung wird als `direct_pull_request` gespeichert. Aus einer bereits erfassten Nachricht entsteht dadurch kein neuer Abschlussmarker. `--manual-github` deaktiviert diesen automatischen Pfad.
+
 ## Lokale Workbench-API
 
 `/workbench/api` verlangt das flüchtige Bearer-Token aus dem lokalen Startlink. `GET /overview` liefert Chats, offene Benutzeraktionen, CI-Runs und SSH-Zielaliase. `GET /chats/{tab_id}/{conversation_id}` liefert den Ausschnitt des Chatverlaufs und die Ansicht der letzten Antwort. `POST /chats/{tab_id}/{conversation_id}/action` akzeptiert `analyse` und `watch_ci` zusammen mit Nachrichten-ID und SHA-256. Für `watch_ci` ist zusätzlich die angezeigte Run-URL erforderlich. Bei geänderter Antwort oder abweichender Zuordnung folgt HTTP 409. `POST /pending/{task_id}/ack` markiert eine Benutzeraktion als gesehen.

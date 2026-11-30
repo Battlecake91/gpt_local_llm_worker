@@ -11,8 +11,9 @@ import time
 
 from worker.github_run_monitor import GitHubMonitorError, parse_run_url, extract_run_urls
 from worker.chat_sync import STALE_SECONDS
-from worker.chat_task_classifier import REPEAT, TaskDecision
+from worker.chat_task_classifier import REPEAT, TaskDecision, canonical_pull_checks, pending_ci
 from worker.chat_tasks import TaskLedger, identity
+from worker.github_pull_checks import verify_pull_run
 
 MONITOR = r"(?:überwach\w*|beobacht\w*|verfolg\w*|monitor\w*|watch|await)"
 DIRECT_REQUEST = re.compile(
@@ -112,6 +113,7 @@ class TaskRunLinks:
     def __init__(self, store, monitor):
         self.store, self.monitor = store, monitor
         self.lock = threading.RLock()
+        self.pull_progress = {}
         with store.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             db.execute("""CREATE TABLE IF NOT EXISTS task_github_runs (
@@ -122,6 +124,64 @@ class TaskRunLinks:
             )""")
             if "chat_title" not in {row[1] for row in db.execute("PRAGMA table_info(task_github_runs)")}:
                 db.execute("ALTER TABLE task_github_runs ADD COLUMN chat_title TEXT NOT NULL DEFAULT ''")
+
+    def pending_pull_requests(self, db):
+        return db.execute("""SELECT t.task_id,c.tab_id,c.conversation_id,c.title,
+                   m.message_id,m.sha256,m.text,d.nonce,
+                   json_extract(t.analysis_details,'$.github_pull_checks_url')
+            FROM chats c JOIN chat_tab_documents d USING(tab_id)
+            JOIN chat_auto_reply s ON s.conversation_id=c.conversation_id
+            JOIN messages m ON m.tab_id=c.tab_id
+            JOIN chat_tasks t ON t.conversation_id=c.conversation_id
+              AND t.message_id=m.message_id AND t.answer_sha256=m.sha256
+            WHERE c.updated_at>=? AND c.generating=0 AND m.role='assistant' AND m.complete=1
+              AND m.ordinal=(SELECT max(ordinal) FROM messages WHERE tab_id=c.tab_id)
+              AND t.status='DONE' AND t.action='WAIT_GITHUB_ACTIONS'
+              AND json_extract(t.analysis_details,'$.run_resolution')='pull_request'
+              AND json_extract(t.analysis_details,'$.github_pull_checks_url') IS NOT NULL
+              AND NOT EXISTS (SELECT 1 FROM task_github_runs l WHERE l.task_id=t.task_id AND l.approved=1)
+            ORDER BY t.task_id""", (time.time() - STALE_SECONDS,)).fetchall()
+
+    def pull_status(self, task_id):
+        with self.lock:
+            return self.pull_progress.get(task_id, (0, None))[1]
+
+    def poll_pull_requests(self):
+        """Resolve only a current, source-backed CI result request in an opted-in chat."""
+        with self.store.connect() as db:
+            rows = self.pending_pull_requests(db)
+        with self.lock:
+            active = {row[0] for row in rows}
+            self.pull_progress = {key: value for key, value in self.pull_progress.items() if key in active}
+            rows = [row for row in rows if self.pull_progress.get(row[0], (0, None))[0] <= time.monotonic()]
+        for row in rows:
+            task_id, tab, conversation, title, _, sha, answer, _, checks = row
+            decision = pending_ci(answer, result_request_only=True)
+            if not decision or not checks or canonical_pull_checks(checks) != checks or decision.github_pull_checks_url != checks:
+                continue
+            state, url = verify_pull_run(checks, client=self.monitor.client)
+            if self.monitor.stop_event.is_set():
+                return
+            with self.store.lock, self.lock, self.store.connect() as db:
+                db.execute("BEGIN IMMEDIATE")
+                if row not in self.pending_pull_requests(db):
+                    return
+                self.pull_progress[task_id] = (time.monotonic() + self.monitor.interval, state)
+                if url:
+                    self.monitor.enroll(db, url, refresh_completed=True, retry_error=True)
+                    db.execute("""INSERT INTO task_github_runs
+                        (task_id,conversation_id,tab_id,answer_sha256,url,approved,created_at,approved_at,chat_title)
+                        VALUES (?,?,?,?,?,1,?,?,?)
+                        ON CONFLICT(task_id) DO UPDATE SET url=excluded.url,approved=1,
+                          approved_at=excluded.approved_at,tab_id=excluded.tab_id,chat_title=excluded.chat_title""",
+                        (task_id, conversation, tab, sha, url, time.time(), time.time(), title))
+                    TaskLedger.write(db, task_id, "DONE", TaskDecision(
+                        "WAIT_GITHUB_ACTIONS", "PR-Workflow überwachen",
+                        "GitHub hat den Workflow für den aktuellen Commit des Pull Requests bestätigt.",
+                        "", False, github_run_url=url, run_resolution="direct_pull_request",
+                        github_pull_checks_url=checks,
+                    ))
+            return
 
     def enroll_requested(self, tab_id: int, conversation_id: str, messages: list[dict],
                          *, recovery: bool = False) -> bool:

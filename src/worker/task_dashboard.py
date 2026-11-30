@@ -17,7 +17,7 @@ ACTION_LABELS = {
 }
 
 
-def task_view(task: dict | None, link: dict | None) -> dict:
+def task_view(task: dict | None, link: dict | None, *, pull_status: str | None = None) -> dict:
     """Return the primary message and one clear action for the selected task."""
     if task is None:
         return {
@@ -77,6 +77,15 @@ def task_view(task: dict | None, link: dict | None) -> dict:
         result["workflow"] = checks or "Pull Request erwähnt · Run-Link fehlt"
         result["next_step"] = ("PR-Checks prüfen." if checks else
                                "Für die Zuordnung fehlt der GitHub-Link zum Pull Request oder zum CI-Run.")
+        if pull_status:
+            result["next_step"] = {
+                "pending": "Der Worker wartet auf den Abschluss der GitHub-Checks.",
+                "missing": "GitHub hat für den aktuellen Commit noch keine Checks gemeldet.",
+                "ambiguous": "GitHub meldet mehrere Runs oder weitere Checks. Ein konkreter Run-Link würde die Zuordnung klären.",
+                "unavailable": "Der Worker konnte die Checks nicht verifizieren und versucht es erneut.",
+                "verified": "Das Ergebnis wird dem GitHub-Run zugeordnet.",
+            }[pull_status]
+            result["headline"] = "PR-Checks werden überwacht"
         result["url"] = checks
         return result
     if not link:
