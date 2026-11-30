@@ -8,9 +8,9 @@ import pytest
 
 from worker.chat_sync import ChatSnapshot, ChatStore
 from worker.chat_task_classifier import TaskDecision
-from worker.chat_tasks import TaskLedger, identity
+from worker.chat_tasks import ChatTaskEngine, TaskLedger, identity
 from worker.github_run_monitor import GitHubMonitorError, GitHubRunMonitor
-from worker.github_task_links import TaskRunLinks, find_run_url
+from worker.github_task_links import TaskRunLinks, find_run_url, requested_run_url
 
 URL = "https://github.com/Battlecake91/gpt_local_llm_worker/actions/runs/46179364959"
 OTHER = "https://github.com/Battlecake91/gpt_local_llm_worker/actions/runs/46178698618"
@@ -151,3 +151,98 @@ def test_completed_run_status_is_visible_for_approved_task():
             assert status["run"]["active"] is False
         finally:
             monitor.shutdown()
+
+
+@pytest.mark.parametrize(("prompt", "reply", "expected"), [
+    ("Gib mir einen Link aus irgendeinem meiner Repos mit der Aufgabe einen CI zu überwachen",
+     f"Überwache bitte den Workflow:\n[{URL}]({URL})", URL),
+    ("Kannst du diesen GitHub-Actions-Run überwachen?", URL, URL),
+    (f"Bitte den folgenden CI-Run überwachen: {URL}", URL, URL),
+    ("Beauftrage den Worker, den Status dieses GitHub-Actions-Runs zu prüfen und mir das Ergebnis zu melden, "
+     f"auch wenn der Run bereits abgeschlossen ist.\n{URL}", URL, URL),
+    (f"Überwache {URL}.", "Ich prüfe den Run.", URL),
+    (f"Prüfe den Status von {URL} und melde mir das Ergebnis.", URL, URL),
+    ("Monitoring von CI-Runs ist wichtig.", URL, None),
+    ("Den CI-Run überwachen wir bereits.", URL, None),
+    ("Erkläre mir CI.", "Du musst jetzt " + URL + " überwachen.", None),
+    (f"Überwache den Run nicht: {URL}", URL, None),
+    ("Überwache den Run:\n> " + URL, URL, None),
+    ("Überwache den Run " + URL + "?secret=value", OTHER, None),
+    (f"Überwache {URL}.", OTHER, None),
+    ("Überwache den CI-Run.", URL + " oder " + OTHER, None),
+])
+def test_only_direct_unambiguous_requests_select_a_run_automatically(prompt, reply, expected):
+    assert requested_run_url(prompt, reply) == expected
+
+
+def test_new_chat_request_enrolls_and_checks_already_completed_run_before_ollama(tmp_path):
+    class UnavailableOllama:
+        calls = 0
+
+        def classify(self, messages):
+            self.calls += 1
+            raise AssertionError("Ollama is unavailable")
+
+    calls = []
+
+    def github_api(request):
+        calls.append(request)
+        return httpx.Response(200, json={"id":46179364959, "status":"completed", "conclusion":"success",
+                                        "html_url":URL, "name":"Regression tests"})
+
+    store = ChatStore(tmp_path / "chat.sqlite")
+    snapshot = snap(f"Bitte überwachen: [{URL}]({URL})")
+    ollama = UnavailableOllama()
+    with httpx.Client(transport=httpx.MockTransport(github_api)) as client:
+        monitor = GitHubRunMonitor(store, client=client, start_thread=False)
+        links = TaskRunLinks(store, monitor)
+        engine = ChatTaskEngine(store, ollama, direct_task=links.enroll_requested)
+        try:
+            store.put(snapshot)
+            engine.tick()
+            assert monitor.list() == []
+            completed = snapshot.model_copy(update={"completed_message_id":"assistant-1"})
+            store.put(completed)
+            engine.tick()
+            task, = engine.ledger.list()
+            assert (task["status"], task["action"], task["run_resolution"]) == (
+                "DONE", "WAIT_GITHUB_ACTIONS", "direct_request")
+            assert links.get(task["task_id"])["approved"]
+            assert monitor.list()[0]["status"] == "PENDING"
+            monitor.poll_once()
+            assert links.status(task["task_id"])["run"]["conclusion"] == "success"
+            assert monitor.take_notification(URL, "completed")
+            store.put(completed)
+            engine.tick()
+            second = [message.model_copy(update={"message_id": message.message_id + "-2"})
+                      for message in snapshot.messages]
+            store.put(snapshot.model_copy(update={"messages": snapshot.messages + second,
+                                                  "completed_message_id": "assistant-1-2"}))
+            engine.tick()
+            assert len(engine.ledger.list()) == 2
+            assert monitor.list()[0]["status"] == "completed"
+            monitor.poll_once()
+            assert [request.method for request in calls] == ["GET"]
+            assert not monitor.take_notification(URL, "completed")
+            assert not ollama.calls
+        finally:
+            engine.shutdown()
+            monitor.shutdown()
+
+
+def test_automatic_enrollment_rechecks_origin_and_preserves_a_stopped_run(tmp_path):
+    store = ChatStore(tmp_path / "chat.sqlite")
+    store.put(snap(URL))
+    TaskLedger(store)
+    messages = store.messages(8)
+    monitor = GitHubRunMonitor(store, start_thread=False)
+    links = TaskRunLinks(store, monitor)
+    monitor.watch(URL)
+    monitor.unwatch(URL)
+    tampered = [{**messages[0], "text": "Überwache den GitHub-Run."}, messages[-1]]
+    store.put(snap(OTHER))
+    assert not links.enroll_requested(8, "chat-one", tampered)
+    store.put(snap(URL))
+    assert not links.enroll_requested(8, "chat-one", tampered)
+    assert links.enroll_requested(8, "chat-one", messages)
+    assert not monitor.list(URL)[0]["active"]

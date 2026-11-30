@@ -40,4 +40,6 @@ def message_status(message: dict, task: dict | None, run_link: dict | None, *, g
         }.get(conclusion, "GitHub: " + conclusion)
     if run["status"] == "ERROR":
         return "GitHub: Abfragefehler"
+    if not run.get("active", True):
+        return "GitHub: pausiert"
     return "GitHub: läuft"

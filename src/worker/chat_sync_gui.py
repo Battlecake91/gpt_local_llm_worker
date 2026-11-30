@@ -38,6 +38,8 @@ def main():
     parser.add_argument("--ollama-profiles", type=Path, default=Path(os.environ.get(
         "LOCALAPPDATA", str(Path.home()))) / "gpt-local-llm-worker" / "ollama-profiles.json")
     parser.add_argument("--targets", type=Path, help="Existing SSH allowlist for advisory review")
+    parser.add_argument("--manual-github", action="store_true",
+                        help="Require per-run confirmation for new GitHub monitoring requests")
     args = parser.parse_args()
 
     try:
@@ -66,9 +68,10 @@ def main():
             parser.error("SSH-Zielliste: " + str(exc))
     store = ChatStore(args.db)
     classifier = ChatTaskClassifier(args.ollama_profiles, allowed_hosts=allowed_hosts)
-    tasks = ChatTaskEngine(store, classifier)
     github_monitor = GitHubRunMonitor(store)
     run_links = TaskRunLinks(store, github_monitor)
+    tasks = ChatTaskEngine(store, classifier,
+                           direct_task=None if args.manual_github else run_links.enroll_requested)
     api = create_app(store, token, args.extension_id)
     config = uvicorn.Config(api, host="127.0.0.1", port=args.port,
                             access_log=False, log_level="warning")
@@ -469,7 +472,8 @@ def main():
                     self.messages.setPlainText(message["text"])
             analyze_ok = bool(chat and message and chat["online"] and not chat["generating"]
                               and message["role"] == "assistant" and message["complete"])
-            self.analyze_button.setVisible(analyze_ok)
+            direct_request = bool(task and task.get("run_resolution") == "direct_request")
+            self.analyze_button.setVisible(analyze_ok and not direct_request)
             self.analyze_button.setEnabled(analyze_ok and
                                            not (task and task["status"] in ("QUEUED", "ANALYZING")))
 
@@ -517,7 +521,9 @@ def main():
                     "palette(mid); border-radius: 6px; background: "
                     "palette(alternate-base); font-size: 14px; font-weight: 600; }")
             self.analysis_explanation.setText(explanation)
-            if task:
+            if direct_request:
+                self.analysis_source.setText("Direkter Nutzerauftrag · GitHub-Überwachung automatisch aufgenommen")
+            elif task:
                 self.analysis_source.setText(
                     "Ollama: " + (task["model"] or "nicht angegeben") +
                     "  |  " + ("Analyse abgeschlossen" if task["status"] == "DONE"

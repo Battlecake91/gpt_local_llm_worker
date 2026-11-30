@@ -1,16 +1,36 @@
-"""Bind a GitHub Actions run URL to an Ollama WAIT_GITHUB_ACTIONS task.
+"""Bind chat tasks to exact GitHub Actions run URLs.
 
-Exact links in the completed answer or its preceding assistant context qualify.
-Monitoring a proposal requires explicit user approval.
+Explicit requests can enroll directly. Model proposals require per-run approval.
 """
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 
 from worker.github_run_monitor import GitHubMonitorError, parse_run_url, extract_run_urls
-from worker.chat_tasks import identity
+from worker.chat_sync import STALE_SECONDS
+from worker.chat_task_classifier import TaskDecision
+from worker.chat_tasks import TaskLedger, identity
+
+MONITOR = r"(?:überwach\w*|beobacht\w*|verfolg\w*|monitor\w*|watch|await)"
+DIRECT_REQUEST = re.compile(
+    rf"^(?:(?:bitte|please)\s+)?(?:"
+    rf"(?:überwache?|beobachte?|verfolge?|monitor|monitore|watch|await|warte\s+auf|wait\s+for)\b|"
+    rf"(?:(?:kannst|könntest|sollst|würdest)\s+du|(?:can|could|would)\s+you)\b.{{0,250}}\b{MONITOR}\b|"
+    rf"(?:den|diesen|folgenden)\b.{{0,250}}\b{MONITOR}\b(?=\s*(?:[.!?:]|und\b|$))|"
+    rf"beauftrage\s+den\s+worker\b.{{0,320}}\b(?:{MONITOR}|prüf\w*)\b|"
+    rf"(?:gib|nenn\w*|such\w*|zeige?|give|find|show)\b.{{0,250}}\b"
+    rf"(?:aufgabe|auftrag|task|request)\b.{{0,150}}\b{MONITOR}\b|"
+    r"(?:prüf\w*|check)\b.{0,250}\b(?:meld\w*|benachrichtig\w*|notify|report)\b)",
+    re.IGNORECASE,
+)
+CI_CONTEXT = re.compile(r"\b(?:ci|github|workflow|run|build)\b", re.IGNORECASE)
+NON_REQUEST = re.compile(
+    r"\b(?:nicht|kein(?:e[nmrs]?)?|ohne|never|without|do not|don['’]t|hypothetisch|hypothetical|"
+    r"beispiel|example)\b", re.IGNORECASE,
+)
 
 
 def find_run_url(answer: str) -> tuple[str | None, str]:
@@ -19,6 +39,22 @@ def find_run_url(answer: str) -> tuple[str | None, str]:
     if len(urls) == 1:
         return urls[0], "unique_assistant_run_link"
     return None, "ambiguous_run_links" if urls else "no_run_link_in_last_answer"
+
+
+def requested_run_url(prompt: str, answer: str) -> str | None:
+    """Match an explicit request and reject competing links in the paired turn."""
+    if any(line.lstrip().startswith((">", "~~~", "\x60\x60\x60")) for line in prompt.splitlines()):
+        return None
+    request = " ".join(prompt.split())
+    if not DIRECT_REQUEST.match(request) or NON_REQUEST.search(request):
+        return None
+    user_urls = extract_run_urls(prompt)
+    if not user_urls and re.search(r"https?://", request, re.IGNORECASE):
+        return None
+    if not (user_urls or CI_CONTEXT.search(request)):
+        return None
+    urls = set(user_urls) | set(extract_run_urls(answer))
+    return next(iter(urls)) if len(urls) == 1 else None
 
 
 class TaskRunLinks:
@@ -35,6 +71,42 @@ class TaskRunLinks:
             )""")
             if "chat_title" not in {row[1] for row in db.execute("PRAGMA table_info(task_github_runs)")}:
                 db.execute("ALTER TABLE task_github_runs ADD COLUMN chat_title TEXT NOT NULL DEFAULT ''")
+
+    def enroll_requested(self, tab_id: int, conversation_id: str, messages: list[dict]) -> bool:
+        """Enroll a new answer to the paired user's direct request, without inference."""
+        if (len(messages) < 2 or messages[-2]["role"] != "user" or not messages[-2]["complete"]
+                or messages[-1]["role"] != "assistant" or not messages[-1]["complete"]):
+            return False
+        prompt, answer = messages[-2:]
+        url = requested_run_url(prompt["text"], answer["text"])
+        if url is None:
+            return False
+        task_id = identity(conversation_id, answer)
+        with self.store.lock, self.lock, self.store.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            origin = db.execute("""SELECT c.title FROM chats c
+                JOIN messages a ON a.tab_id=c.tab_id AND a.role='assistant' AND a.complete=1
+                JOIN messages u ON u.tab_id=c.tab_id AND u.ordinal=a.ordinal-1 AND u.role='user'
+                WHERE c.tab_id=? AND c.conversation_id=? AND c.updated_at>=?
+                  AND a.message_id=? AND a.sha256=? AND a.text=? AND u.message_id=? AND u.sha256=?
+                  AND u.text=? AND u.complete=1""",
+                (tab_id, conversation_id, time.time() - STALE_SECONDS, answer["message_id"],
+                 answer["sha256"], answer["text"], prompt["message_id"], prompt["sha256"],
+                 prompt["text"])).fetchone()
+            if origin is None or not TaskLedger.insert(db, tab_id, conversation_id, answer):
+                return False
+            self.monitor.enroll(db, url)
+            db.execute("""INSERT INTO task_github_runs
+                (task_id,conversation_id,tab_id,answer_sha256,url,approved,created_at,approved_at,chat_title)
+                VALUES (?,?,?,?,?,1,?,?,?)""",
+                (task_id, conversation_id, tab_id, answer["sha256"], url, time.time(), time.time(), origin[0]))
+            TaskLedger.write(db, task_id, "DONE", TaskDecision(
+                "WAIT_GITHUB_ACTIONS", "GitHub-Run überwachen",
+                "Dein Überwachungsauftrag benennt einen eindeutig zugeordneten GitHub-Actions-Run.",
+                "", False, github_run_url=url, run_resolution="direct_request",
+            ))
+        self.monitor.wakeup.set()
+        return True
 
     def propose(self, task: dict, chat: dict, messages: list[dict]) -> bool:
         if (task["action"] != "WAIT_GITHUB_ACTIONS" or task["status"] != "DONE"

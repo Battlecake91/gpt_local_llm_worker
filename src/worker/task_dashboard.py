@@ -100,11 +100,17 @@ def task_view(task: dict | None, link: dict | None) -> dict:
                                    if run.get("active") else
                                    "Überwachung beendet. Details stehen in der Run-Übersicht.")
             result["workflow"] = url + "\nAPI-Fehler: " + (run.get("error") or "unbekannt")
+        elif run and not run.get("active", True):
+            result["headline"] = "GitHub-Überwachung pausiert"
+            result["workflow"] = url + "\nGitHub-Status: " + run["status"]
+            result["next_step"] = "Die Überwachung kann in der Run-Übersicht wieder gestartet werden."
         else:
             state = (run.get("status") if run else "PENDING")
             result["headline"] = "GitHub-Überwachung läuft"
             result["workflow"] = url + "\nGitHub-Status: " + state
-            result["next_step"] = "Der Worker prüft den freigegebenen Run lesend."
+            result["next_step"] = ("Der Worker prüft den Run automatisch."
+                                   if task.get("run_resolution") == "direct_request"
+                                   else "Der Worker prüft den freigegebenen Run lesend.")
         result["button"] = "Überwachung bereits freigegeben"
     else:
         result["headline"] = "GitHub-Run wartet auf Freigabe"
