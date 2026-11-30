@@ -10,7 +10,7 @@ from worker.chat_sync import ChatSnapshot, ChatStore
 from worker.chat_task_classifier import TaskDecision
 from worker.chat_tasks import ChatTaskEngine, TaskLedger, identity
 from worker.github_run_monitor import GitHubMonitorError, GitHubRunMonitor
-from worker.github_task_links import TaskRunLinks, find_run_url, requested_run_url
+from worker.github_task_links import TaskRunLinks, find_run_url, repeated_run_url, requested_run_url
 
 URL = "https://github.com/Battlecake91/gpt_local_llm_worker/actions/runs/46179364959"
 OTHER = "https://github.com/Battlecake91/gpt_local_llm_worker/actions/runs/46178698618"
@@ -286,6 +286,67 @@ def test_short_follow_up_requires_the_same_previously_approved_run(tmp_path, pri
             db.execute("""UPDATE chat_outbound SET status='SENT'""")
             db.execute("""UPDATE watched_github_runs SET conclusion='success',run_attempt=5 WHERE url=?""", (URL,))
         assert store.outbox.suggested_reply(*address) is None
+
+
+@pytest.mark.parametrize(("middle_prompt", "middle_url", "expected"), [
+    ("Bitte mich erneut um den Workflow", URL, URL),
+    ("erneut", URL, URL),
+    ("Was bedeutet der Status?", URL, None),
+    ("Bitte mich erneut um den Workflow", OTHER, None),
+])
+def test_bare_repeat_inherits_only_an_unbroken_ci_request_chain(middle_prompt, middle_url, expected):
+    messages = [
+        {"role": role, "text": text, "complete": True}
+        for role, text in (
+            ("user", f"Überwache den CI-Run {URL}"),
+            ("assistant", f"Bitte überwache den CI-Run: {URL}"),
+            ("user", middle_prompt),
+            ("assistant", f"Bitte überwache den CI-Run: {middle_url}"),
+            ("user", "wiederholen"),
+            ("assistant", f"Bitte überwache den CI-Run: {URL}"),
+        )
+    ]
+    assert repeated_run_url(messages) == expected
+
+
+@pytest.mark.parametrize("change", ["none", "opt-out", "new-document", "newer-message"])
+def test_recovery_is_bound_to_the_current_observed_opted_in_reply(tmp_path, change):
+    store = ChatStore(tmp_path / "recovery.sqlite")
+    monitor = GitHubRunMonitor(store, start_thread=False)
+    links = TaskRunLinks(store, monitor)
+    ledger = TaskLedger(store)
+    first = snap(f"Bitte überwache den CI-Run: {URL}").model_copy(update={"document_nonce": "1" * 36})
+    store.put(first)
+    assert links.enroll_requested(8, "chat-one", store.messages(8))
+    store.outbox.set_auto("chat-one", True)
+    repeated = first.model_copy(update={
+        "messages": first.messages + [
+            first.messages[0].model_copy(update={"message_id": "repeat-u", "text": "wiederholen"}),
+            first.messages[1].model_copy(update={"message_id": "repeat-a"}),
+        ],
+        "completed_message_id": "repeat-a",
+    })
+    store.put(repeated)
+    event, = store.completions()
+    store.outbox.observe_completion(event)
+    store.acknowledge_completion(event)
+    answer = store.messages(8)[-1]
+    task_id = identity("chat-one", answer)
+    assert ledger.begin(8, "chat-one", answer)
+    ledger.update(task_id, "DONE", TaskDecision(
+        "WAIT_GITHUB_ACTIONS", "CI prüfen", "Run abwarten", "", False,
+        github_run_url=URL, run_resolution="selected",
+    ))
+    assert links.propose(ledger.list()[0], store.list()[0], store.messages(8))
+    if change == "opt-out":
+        store.outbox.set_auto("chat-one", False)
+    elif change == "new-document":
+        store.put(repeated.model_copy(update={"document_nonce": "2" * 36, "completed_message_id": None}))
+    elif change == "newer-message":
+        newer = first.messages[0].model_copy(update={"message_id": "later-u"})
+        store.put(repeated.model_copy(update={"messages": repeated.messages + [newer], "completed_message_id": None}))
+    links.recover_current()
+    assert links.get(task_id)["approved"] == (change == "none")
 
 
 def test_automatic_enrollment_rechecks_origin_and_preserves_a_stopped_run(tmp_path):

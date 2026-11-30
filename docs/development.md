@@ -4,7 +4,7 @@ Ein Meilenstein liefert einen vollständigen Arbeitsablauf mit überprüfbarem E
 
 | Meilenstein | Abnahmekriterium |
 | --- | --- |
-| Meldungen erkennen, CI prüfen und im Chat antworten | Chromium lädt die Active Chat Bridge, verbindet den Test-Chat mit der Worker-API und erfasst eine neu abgeschlossene Assistentenantwort. Die CI-Prüfung erreicht den aktuellen Versuch, auch bei einer kurzen Folgefrage zum selben Run. Die Outbox bestätigt die sichtbare Kurzantwort. Fortsetzung, Ein-Klick-Versand, Rückfragen und mehrzeilige Befehle werden gemeinsam mit diesem Ablauf geprüft. |
+| Meldungen erkennen, CI prüfen und im Chat antworten | Chromium lädt die Active Chat Bridge, verbindet den Test-Chat mit der Worker-API und erfasst eine neu abgeschlossene Assistentenantwort. Die CI-Prüfung erreicht den aktuellen Versuch, auch bei einer Folgefrage oder „wiederholen“ zum selben Run. Die Abnahme prüft die sichtbare Kurzantwort auch nach der Wiederaufnahme eines bereits erfassten, offenen Vorschlags. Fortsetzung, Ein-Klick-Versand, Rückfragen und mehrzeilige Befehle werden gemeinsam mit diesem Ablauf geprüft. |
 | Wiederanlauf und Fehlerdiagnose | Reload, Chatwechsel, Abbruch und temporäre Ausfälle werden im integrierten Test durchgespielt. Die GUI zeigt den Grund für einen unterbliebenen Versand. Ein Wiederanlauf sendet keine bereits bestätigte Antwort erneut. |
 | Freigabe für die reale Umgebung | Ein Abnahmelauf in einem dafür freigegebenen Brave-Testchat bestätigt die aktuelle ChatGPT-Oberfläche, die Windows-Meldung und die sichtbare Zustellung. Danach bilden die automatisierten Tests die laufende Regression für den freigegebenen Stand. |
 

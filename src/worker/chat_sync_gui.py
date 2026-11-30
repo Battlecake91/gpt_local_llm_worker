@@ -71,7 +71,8 @@ def main():
     github_monitor = GitHubRunMonitor(store)
     run_links = TaskRunLinks(store, github_monitor)
     tasks = ChatTaskEngine(store, classifier,
-                           direct_task=None if args.manual_github else run_links.enroll_requested)
+                           direct_task=None if args.manual_github else run_links.enroll_requested,
+                           direct_recovery=None if args.manual_github else run_links.recover_current)
     api = create_app(store, token, args.extension_id)
     config = uvicorn.Config(api, host="127.0.0.1", port=args.port,
                             access_log=False, log_level="warning")

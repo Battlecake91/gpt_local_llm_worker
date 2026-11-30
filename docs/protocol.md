@@ -86,3 +86,5 @@ Bridge 0.2.5 berücksichtigt auch lokalisierte Composer-Sendeknöpfe und einen e
 
 Ein verkürzter Folgeauftrag kann als `direct_follow_up` gespeichert werden. Erfordert die neue Antwort die Überwachung desselben zuvor freigegebenen Runs im selben Chat, prüft der Worker dessen Status erneut. Ein neuer Folgeauftrag erlaubt genau eine zusätzliche Antwort. Ein erneutes Ereignis für dieselbe Nachricht erzeugt keinen zweiten Versand.
 
+„Wiederholen“ erbt einen CI-Auftrag aus der unmittelbar vorangehenden Folge von Beiträgen zum selben Run. Ein aktueller offener Vorschlag kann wieder aufgenommen werden, wenn der Worker seine Browser-Beobachtung bereits gespeichert hat und Chat, Dokument, Nachrichtenfassung sowie Autoantwort-Opt-in noch übereinstimmen.
+

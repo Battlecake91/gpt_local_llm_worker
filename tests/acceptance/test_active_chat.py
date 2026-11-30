@@ -44,6 +44,7 @@ class RunningChat:
     page: playwright.Page
     store: ChatStore
     tasks: ChatTaskEngine
+    links: TaskRunLinks
     monitor: GitHubRunMonitor
     github_state: dict
     github_requests: list
@@ -107,10 +108,12 @@ def chat(tmp_path, request):
         needs_input = scenario == "input"
         command = scenario == "command"
         decision = {
-            "action": {"input": "USER_INPUT_REQUIRED", "command": "REVIEW_COMMAND"}.get(
+            "action": {"input": "USER_INPUT_REQUIRED", "command": "REVIEW_COMMAND",
+                       "ci": "WAIT_GITHUB_ACTIONS"}.get(
                 scenario, "CONTINUE_REQUIRED"),
             "title": "Weitere Prüfung", "reason": "Foto fehlt" if needs_input else "Nächster Schritt offen",
-            "github_run_url": None, "summary": None, "suggested_next_step": "Prüfung fortsetzen",
+            "github_run_url": RUN if scenario == "ci" else None,
+            "summary": None, "suggested_next_step": "Prüfung fortsetzen",
             "required_input": "Foto vom Typenschild hochladen" if needs_input else None,
             "required_input_kind": "FILE_UPLOAD" if needs_input else None,
             "command_indices": [1] if command else [], "risk": "LOW" if command else None,
@@ -145,7 +148,7 @@ def chat(tmp_path, request):
             monitor = GitHubRunMonitor(store, client=github_client, start_thread=False)
             links = TaskRunLinks(store, monitor)
             tasks = ChatTaskEngine(store, ChatTaskClassifier(profile, ollama_client),
-                                   direct_task=links.enroll_requested)
+                                   direct_task=links.enroll_requested, direct_recovery=links.recover_current)
             token = secrets.token_hex(32)
             server = uvicorn.Server(uvicorn.Config(create_app(store, token, extension_id),
                                                    log_level="warning", access_log=False, lifespan="off",
@@ -171,7 +174,7 @@ def chat(tmp_path, request):
                 popup.locator("#toggle").click()
                 playwright.expect(popup.locator("#toggle")).to_have_text("Deaktivieren")
 
-                running = RunningChat(page, store, tasks, monitor, github_state, github_requests, ollama_requests)
+                running = RunningChat(page, store, tasks, links, monitor, github_state, github_requests, ollama_requests)
                 running.wait_for(lambda: store.list() and
                                  store.messages(store.list()[0]["tab_id"])[-1]["complete"],
                                  "stabiler synchronisierter Startverlauf")
@@ -214,6 +217,37 @@ def test_short_ci_follow_up_rechecks_the_same_run_and_posts_the_current_result(c
     assert newest["run_resolution"] == "direct_follow_up"
     assert chat.monitor.list(RUN)[0]["run_attempt"] == 4
     assert len(chat.github_requests) == 2 and not chat.ollama_requests
+
+
+@pytest.mark.parametrize("chat", ["ci"], indirect=True)
+@pytest.mark.parametrize("recover", [False, True])
+def test_repeat_posts_ci_result_for_the_current_observed_turn(chat, recover):
+    chat.submit(f"Überwache diesen GitHub-Actions-Run: {RUN}")
+    chat.wait_for(lambda: chat.task("WAIT_GITHUB_ACTIONS"), "ursprünglicher CI-Auftrag erfasst")
+    assert chat.monitor.list(RUN)[0]["run_attempt"] == 2
+    chat.store.outbox.set_auto(CHAT, True)
+    chat.github_state.update(conclusion="failure", run_attempt=4)
+    if recover:
+        chat.tasks.direct_task = None
+        chat.tasks.direct_recovery = None
+    chat.submit("wiederholen")
+    if recover:
+        pending = chat.wait_for(lambda: next((task for task in chat.tasks.ledger.list({CHAT})
+                                             if task.get("run_resolution") == "selected"), None),
+                                "offenen Vorschlag vor Wiederaufnahme speichern")
+        live, = chat.store.list()
+        assert chat.links.propose(pending, live, chat.store.messages(live["tab_id"]))
+        assert not chat.links.get(pending["task_id"])["approved"]
+        assert len(chat.github_requests) == 1
+        chat.tasks.direct_task = chat.links.enroll_requested
+        chat.tasks.direct_recovery = chat.links.recover_current
+    chat.wait_for_reply("rot")
+    newest = chat.tasks.ledger.list({CHAT})[0]
+    assert newest["run_resolution"] == "direct_follow_up"
+    assert chat.links.get(newest["task_id"])["approved"]
+    assert chat.monitor.list(RUN)[0]["run_attempt"] == 4
+    assert len(chat.github_requests) == 2
+    assert len(chat.ollama_requests) == int(recover)
 
 
 @pytest.mark.parametrize("chat", ["continue"], indirect=True)

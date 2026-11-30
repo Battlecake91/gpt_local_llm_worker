@@ -172,12 +172,14 @@ class TaskLedger:
 
 class ChatTaskEngine:
     def __init__(self, store, classifier: ChatTaskClassifier, *, auto_enabled: bool = True,
-                 direct_task: Callable[[int, str, list[dict]], bool] | None = None):
+                 direct_task: Callable[[int, str, list[dict]], bool] | None = None,
+                 direct_recovery: Callable[[], None] | None = None):
         self.store = store
         self.classifier = classifier
         self.ledger = TaskLedger(store)
         self.auto_enabled = auto_enabled
         self.direct_task = direct_task
+        self.direct_recovery = direct_recovery
         self.jobs: queue.Queue[tuple[int, str, str, list[dict]]] = queue.Queue()
         self.stop_event = threading.Event()
         self.thread = threading.Thread(target=self._run, daemon=True,
@@ -239,6 +241,8 @@ class ChatTaskEngine:
                                 browser_completion=True):
                     self.store.outbox.observe_completion(event)
                 self.store.acknowledge_completion(event)
+            if self.direct_recovery:
+                self.direct_recovery()
 
     def _still_current(self, tab_id: int, conversation_id: str, task_id: str) -> bool:
         messages = self.store.messages(tab_id, conversation_id=conversation_id, online=True)

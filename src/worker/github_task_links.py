@@ -11,7 +11,7 @@ import time
 
 from worker.github_run_monitor import GitHubMonitorError, parse_run_url, extract_run_urls
 from worker.chat_sync import STALE_SECONDS
-from worker.chat_task_classifier import TaskDecision
+from worker.chat_task_classifier import REPEAT, TaskDecision
 from worker.chat_tasks import TaskLedger, identity
 
 MONITOR = r"(?:überwach\w*|beobacht\w*|verfolg\w*|monitor\w*|watch|await)"
@@ -83,6 +83,30 @@ def requested_run_url(prompt: str, answer: str) -> str | None:
     return next(iter(urls)) if len(urls) == 1 else None
 
 
+def repeated_run_url(messages: list[dict]) -> str | None:
+    """Bind a short repeat to the immediately preceding CI request chain."""
+    if len(messages) < 4:
+        return None
+    prompt, answer = messages[-2:]
+    if not REPEAT.fullmatch(prompt["text"].strip()) or not MONITOR_INSTRUCTION.search(answer["text"]):
+        return None
+    url, _ = find_run_url(answer["text"])
+    if not url:
+        return None
+    for end in range(len(messages) - 2, 1, -2):
+        prior, reply = messages[end - 2:end]
+        if (prior["role"] != "user" or reply["role"] != "assistant" or not prior["complete"]
+                or not reply["complete"] or find_run_url(reply["text"])[0] != url
+                or not MONITOR_INSTRUCTION.search(reply["text"])):
+            return None
+        if (requested_run_url(prior["text"], reply["text"]) == url
+                or FOLLOW_UP_REQUEST.fullmatch(" ".join(prior["text"].split()))):
+            return url
+        if not REPEAT.fullmatch(prior["text"].strip()):
+            return None
+    return None
+
+
 class TaskRunLinks:
     def __init__(self, store, monitor):
         self.store, self.monitor = store, monitor
@@ -98,7 +122,8 @@ class TaskRunLinks:
             if "chat_title" not in {row[1] for row in db.execute("PRAGMA table_info(task_github_runs)")}:
                 db.execute("ALTER TABLE task_github_runs ADD COLUMN chat_title TEXT NOT NULL DEFAULT ''")
 
-    def enroll_requested(self, tab_id: int, conversation_id: str, messages: list[dict]) -> bool:
+    def enroll_requested(self, tab_id: int, conversation_id: str, messages: list[dict],
+                         *, recovery: bool = False) -> bool:
         """Enroll a new answer to the paired user's direct request, without inference."""
         if (len(messages) < 2 or messages[-2]["role"] != "user" or not messages[-2]["complete"]
                 or messages[-1]["role"] != "assistant" or not messages[-1]["complete"]):
@@ -108,6 +133,9 @@ class TaskRunLinks:
         follow_up = url is None and FOLLOW_UP_REQUEST.fullmatch(" ".join(prompt["text"].split())) is not None
         if follow_up and MONITOR_INSTRUCTION.search(answer["text"]):
             url, _ = find_run_url(answer["text"])
+        if url is None:
+            url = repeated_run_url(messages)
+            follow_up = url is not None
         if not url:
             return False
         task_id = identity(conversation_id, answer)
@@ -130,13 +158,32 @@ class TaskRunLinks:
                     ORDER BY approved_at DESC,rowid DESC LIMIT 1""", (conversation_id,)).fetchone()
                 if previous is None or previous[0] != url:
                     return False
-            if not TaskLedger.insert(db, tab_id, conversation_id, answer):
+            if recovery:
+                pending = db.execute("""SELECT 1 FROM chat_tasks t
+                    JOIN chat_auto_reply_turns e ON e.conversation_id=t.conversation_id
+                      AND e.message_id=t.message_id AND e.sha256=t.answer_sha256
+                    JOIN chat_auto_reply s ON s.conversation_id=e.conversation_id
+                    JOIN chat_tab_documents d ON d.tab_id=e.tab_id AND d.nonce=e.nonce
+                    JOIN chats c ON c.tab_id=e.tab_id AND c.conversation_id=e.conversation_id
+                    LEFT JOIN task_github_runs l USING(task_id)
+                    WHERE t.task_id=? AND t.status='DONE' AND t.action='WAIT_GITHUB_ACTIONS'
+                      AND e.tab_id=? AND e.observed=1 AND c.generating=0
+                      AND e.message_id=(SELECT message_id FROM messages
+                        WHERE tab_id=e.tab_id ORDER BY ordinal DESC LIMIT 1)
+                      AND (t.github_run_url IS NULL OR t.github_run_url=?)
+                      AND (l.task_id IS NULL OR (l.approved=0 AND l.url=?))""",
+                    (task_id, tab_id, url, url)).fetchone()
+                if not pending:
+                    return False
+            elif not TaskLedger.insert(db, tab_id, conversation_id, answer):
                 return False
             self.monitor.enroll(db, url, retry_error=True, refresh_completed=True,
                                 rerun=bool(RERUN_REQUEST.search(prompt["text"])))
             db.execute("""INSERT INTO task_github_runs
                 (task_id,conversation_id,tab_id,answer_sha256,url,approved,created_at,approved_at,chat_title)
-                VALUES (?,?,?,?,?,1,?,?,?)""",
+                VALUES (?,?,?,?,?,1,?,?,?)
+                ON CONFLICT(task_id) DO UPDATE SET approved=1,approved_at=excluded.approved_at,
+                    tab_id=excluded.tab_id,chat_title=excluded.chat_title""",
                 (task_id, conversation_id, tab_id, answer["sha256"], url, time.time(), time.time(), origin[0]))
             TaskLedger.write(db, task_id, "DONE", TaskDecision(
                 "WAIT_GITHUB_ACTIONS", "GitHub-Run überwachen",
@@ -146,6 +193,28 @@ class TaskRunLinks:
             ))
         self.monitor.wakeup.set()
         return True
+
+    def recover_current(self):
+        """Recheck a pending task only if it is still the observed live reply."""
+        with self.store.lock:
+            with self.store.connect() as db:
+                rows = db.execute("""SELECT c.tab_id,c.conversation_id,e.message_id,e.sha256
+                    FROM chat_auto_reply_turns e JOIN chat_auto_reply s USING(conversation_id)
+                    JOIN chats c ON c.tab_id=e.tab_id AND c.conversation_id=e.conversation_id
+                    JOIN chat_tab_documents d ON d.tab_id=e.tab_id AND d.nonce=e.nonce
+                    JOIN messages m ON m.tab_id=e.tab_id AND m.message_id=e.message_id AND m.sha256=e.sha256
+                    JOIN chat_tasks t ON t.conversation_id=e.conversation_id
+                      AND t.message_id=e.message_id AND t.answer_sha256=e.sha256
+                    LEFT JOIN task_github_runs l USING(task_id)
+                    WHERE e.observed=1 AND c.updated_at>=? AND c.generating=0
+                      AND m.role='assistant' AND m.complete=1
+                      AND m.ordinal=(SELECT max(ordinal) FROM messages WHERE tab_id=e.tab_id)
+                      AND t.status='DONE' AND t.action='WAIT_GITHUB_ACTIONS' AND COALESCE(l.approved,0)=0""",
+                    (time.time() - STALE_SECONDS,)).fetchall()
+            for tab_id, conversation_id, message_id, sha in rows:
+                messages = self.store.messages(tab_id, conversation_id=conversation_id, online=True)
+                if messages and (messages[-1]["message_id"], messages[-1]["sha256"]) == (message_id, sha):
+                    self.enroll_requested(tab_id, conversation_id, messages, recovery=True)
 
     def propose(self, task: dict, chat: dict, messages: list[dict]) -> bool:
         if (task["action"] != "WAIT_GITHUB_ACTIONS" or task["status"] != "DONE"
