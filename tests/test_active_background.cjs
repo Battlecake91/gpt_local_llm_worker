@@ -6,8 +6,8 @@ const path=require("node:path");
 const source=fs.readFileSync(path.join(__dirname,"../extension-active/background.js"),"utf8");
 
 function setup({serverExtensionId="a".repeat(32),snapshotResponse=null,missingReceiver=false,
-                outboundResponse, apiResponse}={}) {
-  const listeners={},store={local:{bridgeToken:"x".repeat(64)},session:{}};
+                outboundResponse, apiResponse, persisted, session={}}={}) {
+  const listeners={},store={local:persisted || {bridgeToken:"x".repeat(64)},session};
   const tabs=[
     {id:11,windowId:1,active:true,title:"Andere Seite",url:"https://example.org/"},
     {id:22,windowId:2,active:false,title:"ZFS Diagnose",url:"https://chatgpt.com/c/chat-222"},
@@ -80,12 +80,12 @@ test("explicit tab selection can enable and deactivate nonfocused chat",async()=
   const h=setup();
   let result=await h.invoke({type:"ACTIVE_TOGGLE",tab_id:33,conversation_id:"chat-333"});
   assert.equal(result.active,true);
-  assert.equal(h.store.session.activeTabs[33],"chat-333");
+  assert.equal(h.store.local.activeTabs[33],"chat-333");
   const listing=await h.invoke({type:"ACTIVE_GET"});
   assert.equal(listing.tabs[1].enabled,true);
   result=await h.invoke({type:"ACTIVE_TOGGLE",tab_id:33,conversation_id:"chat-333"});
   assert.equal(result.active,false);
-  assert.equal(h.store.session.activeTabs[33],undefined);
+  assert.equal(h.store.local.activeTabs[33],undefined);
 });
 test("cannot activate changed chat, arbitrary webpage or other tab's conversation",async()=>{
   const h=setup();
@@ -94,15 +94,37 @@ test("cannot activate changed chat, arbitrary webpage or other tab's conversatio
     assert.equal(result.ok,false);
     assert.equal(result.error.includes("tab_closed_or_changed"),true);
   }
-  assert.equal(Object.keys(h.store.session.activeTabs||{}).length,0);
+  assert.equal(Object.keys(h.store.local.activeTabs||{}).length,0);
 });
 test("content scripts cannot enumerate browser tabs or toggle monitoring",async()=>{
   const h=setup();
-  for(const type of ["ACTIVE_GET","ACTIVE_TOGGLE"]){
+  for(const type of ["ACTIVE_GET","ACTIVE_TOGGLE","ACTIVE_ENABLE"]){
     const result=await h.invoke({type},{tab:{id:33,url:"https://chatgpt.com/c/chat-333"}});
     assert.equal(result.ok,false);
     assert.equal(result.error,"popup_only");
   }
+});
+
+test("current-tab activation is idempotent and survives an extension reload", async()=>{
+  const first=setup();
+  first.tabs[1].active=true;
+  const request={type:"ACTIVE_ENABLE",tab_id:22,conversation_id:"chat-222"};
+  assert.equal((await first.invoke(request)).active,true);
+  assert.equal((await first.invoke(request)).active,true);
+  const reloaded=setup({persisted:first.store.local});
+  const listing=await reloaded.invoke({type:"ACTIVE_GET"});
+  assert.equal(listing.tabs[0].enabled,true);
+  assert.equal((await reloaded.invoke({...request,tab_id:33,conversation_id:"chat-333"})).error,"tab_not_active");
+  reloaded.tabs[1].url="https://chatgpt.com/c/another-chat";
+  assert.equal((await reloaded.invoke({type:"ACTIVE_GET"})).tabs[0].enabled,false);
+});
+
+test("an available legacy session is migrated once", async()=>{
+  const first=setup({session:{activeTabs:{22:"chat-222"}}});
+  assert.equal((await first.invoke({type:"ACTIVE_GET"})).tabs[0].enabled,true);
+  await first.invoke({type:"ACTIVE_TOGGLE",tab_id:22,conversation_id:"chat-222"});
+  const reloaded=setup({persisted:first.store.local,session:first.store.session});
+  assert.equal((await reloaded.invoke({type:"ACTIVE_GET"})).tabs[0].enabled,false);
 });
 
 test("health pairing rejects worker configured for another extension", async()=>{

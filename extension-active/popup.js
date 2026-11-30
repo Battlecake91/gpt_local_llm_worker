@@ -1,5 +1,6 @@
 const el=id=>document.getElementById(id);
 let tabs=new Map(), workerOnline=false;
+let currentTab=null;
 let preview=null, previewVersion=0;
 const draftErrors = {
   tab_closed_or_changed:"Ziel-Tab wurde geschlossen oder der Chat gewechselt.",
@@ -56,8 +57,12 @@ function clearPreview() {
   el("draft-status").textContent="";
 }
 async function refresh() {
+  el("activate-current-tab").disabled=true;
   try {
-    const response=await send({type:"ACTIVE_GET"});
+    const [response, activeTabs]=await Promise.all([
+      send({type:"ACTIVE_GET"}),
+      chrome.tabs.query({active:true,currentWindow:true})
+    ]);
     workerOnline=response.connected===true;
     const problem=response.connectionError;
     el("connection").textContent=workerOnline?"Worker verbunden":
@@ -84,7 +89,11 @@ async function refresh() {
         tab.title+" (Tab "+key+")";
       select.append(item);
     }
+    currentTab=tabs.get(String(activeTabs[0]?.id)) || null;
+    el("activate-current-tab").disabled=!workerOnline || !currentTab || currentTab.enabled;
+    el("activate-current-tab").textContent=currentTab?.enabled?"Dieser Tab ist aktiv":"Diesen Tab aktivieren";
     if(tabs.has(previous)) select.value=previous;
+    else if(currentTab) select.value=String(currentTab.tab_id);
     else if(tabs.size===1) select.value=[...tabs.keys()][0];
     else select.value="";
     if(!tabs.size) {
@@ -100,6 +109,20 @@ async function refresh() {
     el("status").textContent="Fehler bei der Tab-Abfrage: "+String(e.message||e);
   }
 }
+el("activate-current-tab").addEventListener("click",async()=>{
+  const tab=currentTab;
+  if(!tab || tab.enabled) return;
+  el("activate-current-tab").disabled=true;
+  try {
+    const [active]=await chrome.tabs.query({active:true,currentWindow:true});
+    if(active?.id!==tab.tab_id) throw Error("Der aktive Tab hat gewechselt.");
+    await send({type:"ACTIVE_ENABLE",tab_id:tab.tab_id,conversation_id:tab.conversation_id});
+    await refresh();
+  } catch(e) {
+    await refresh();
+    el("status").textContent=String(e.message||e);
+  }
+});
 el("chat-tabs").addEventListener("change",updateSelection);
 el("reload-tabs").addEventListener("click",refresh);
 el("save").addEventListener("click",async()=>{

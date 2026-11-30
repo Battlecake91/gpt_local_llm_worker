@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "GPT Active Chat Bridge",
-  "version": "0.2.9",
+  "version": "0.2.10",
   "description": "Opt-in ChatGPT synchronization, confirmed drafts and chat-scoped replies from the local GUI.",
   "permissions": ["storage", "tabs", "alarms", "scripting"],
   "host_permissions": ["https://chatgpt.com/*", "http://127.0.0.1:8766/*"],

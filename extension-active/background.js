@@ -12,11 +12,23 @@ function setSync(tabId, status, error=null, count=0, captureState=null) {
 const ready = Promise.all([
   chrome.storage.local.setAccessLevel({accessLevel:"TRUSTED_CONTEXTS"}),
   chrome.storage.session.setAccessLevel({accessLevel:"TRUSTED_CONTEXTS"})
-]);
+]).then(async () => {
+  const saved = await chrome.storage.local.get(ACTIVE);
+  if (saved[ACTIVE] !== undefined) return;
+  const previous = await chrome.storage.session.get(ACTIVE);
+  await chrome.storage.local.set({[ACTIVE]:previous[ACTIVE] || {}});
+});
+let activationChanges = Promise.resolve();
+
+function changeActivation(update) {
+  const result = activationChanges.then(update);
+  activationChanges = result.catch(() => {});
+  return result;
+}
 
 async function enabled() {
   await ready;
-  const value = await chrome.storage.session.get(ACTIVE);
+  const value = await chrome.storage.local.get(ACTIVE);
   return value[ACTIVE] || {};
 }
 async function getToken() {
@@ -75,13 +87,17 @@ async function selectedChatTab(tabId, conversationId) {
     throw Error("tab_closed_or_changed");
   return tab;
 }
-async function deactivate(tabId) {
-  const active=await enabled();
-  if (!active[tabId]) return;
-  const conversationId=active[tabId];
-  delete active[tabId];
-  syncState.delete(tabId);
-  await chrome.storage.session.set({[ACTIVE]:active});
+async function deactivate(tabId, expectedConversation) {
+  const conversationId = await changeActivation(async () => {
+    const active=await enabled();
+    const existing=active[tabId];
+    if (!existing || (expectedConversation && expectedConversation!==existing)) return null;
+    delete active[tabId];
+    syncState.delete(tabId);
+    await chrome.storage.local.set({[ACTIVE]:active});
+    return existing;
+  });
+  if (!conversationId) return;
   await chrome.tabs.sendMessage(tabId,{type:"ACTIVE_REQUEST_SNAPSHOT",observe:false,conversation_id:conversationId},
     {frameId:0}).catch(()=>{});
   await api("/v2/tabs/"+tabId+"?conversation_id="+encodeURIComponent(conversationId),"DELETE").catch(()=>{});
@@ -90,8 +106,8 @@ async function reconcileTab(tabId, conversationId) {
   tabId=Number(tabId);
   if (inFlight.has(tabId)) return {status:"busy"};
   const tab=await chrome.tabs.get(tabId).catch(()=>null);
-  if (!tab || parseChat(tab.url||"")!==conversationId) {
-    await deactivate(tabId);
+  if (!tab || tab.incognito || parseChat(tab.url||"")!==conversationId) {
+    await deactivate(tabId,conversationId);
     setSync(tabId,"tab_closed_or_changed");
     return syncState.get(tabId);
   }
@@ -289,17 +305,22 @@ chrome.runtime.onMessage.addListener((msg,sender,reply)=>{
         return {ok:false,error:"chat_not_enabled"};
       return {ok:true,sync:await reconcileTab(tab.id,msg.conversation_id)};
     }
-    if (msg.type==="ACTIVE_TOGGLE") {
+    if (msg.type==="ACTIVE_TOGGLE" || msg.type==="ACTIVE_ENABLE") {
       const tab=await selectedChatTab(msg.tab_id,msg.conversation_id);
       const active=await enabled();
-      if (active[tab.id]===msg.conversation_id) {
-        await deactivate(tab.id);
+      if (msg.type==="ACTIVE_TOGGLE" && active[tab.id]===msg.conversation_id) {
+        await deactivate(tab.id,msg.conversation_id);
         return {ok:true,active:false};
       }
       // Activation is always explicit, scoped to the selected tab + chat ID.
       await verifiedHealth();
-      active[tab.id]=msg.conversation_id;
-      await chrome.storage.session.set({[ACTIVE]:active});
+      await changeActivation(async () => {
+        const selected=await selectedChatTab(tab.id,msg.conversation_id);
+        if (msg.type==="ACTIVE_ENABLE" && !selected.active) throw Error("tab_not_active");
+        const current=await enabled();
+        current[tab.id]=msg.conversation_id;
+        await chrome.storage.local.set({[ACTIVE]:current});
+      });
       const sync=await reconcileTab(tab.id,msg.conversation_id);
       return {ok:true,active:true,sync};
     }
