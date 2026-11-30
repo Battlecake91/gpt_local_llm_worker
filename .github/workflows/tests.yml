@@ -1,7 +1,7 @@
 name: Worker regression tests
 on:
   push:
-    branches: [feature/brave-chat-bridge, feature/active-chat-gui-20261128, feature/ollama-task-classification-20261128, feature/github-actions-readonly-monitor-20261128, feature/github-task-linking-20261128, feature/ollama-github-run-selection-20261128, feature/clear-task-workflow-gui-20261128, feature/task-status-clarity-20261128, feature/focused-workflow-dashboard-20261128, feature/task-provenance-flow-20261128, feature/chat-message-actions-gui-20261129, feature/gui-readability-polish-20261129, feature/structured-chat-actions-20261130, fix/active-chat-completion-20261130, fix/automatic-chat-analysis-20261130, fix/observed-chat-turns-20261130, fix/automatic-github-monitoring-20261130, fix/reliable-worker-actions-20261130, fix/windows-action-notification-context-20261130, feature/chat-auto-replies-20261130, fix/ci-auto-reply-delivery-20261130]
+    branches: ['feature/**', 'fix/**']
   pull_request:
 
 jobs:
@@ -26,7 +26,7 @@ jobs:
       - name: Python module syntax
         run: python -m compileall -q src/worker
       - name: Python tests
-        run: python -m pytest -q
+        run: python -m pytest -q -m 'not acceptance'
       - name: Brave JavaScript fixture tests
         run: node --test tests/*.cjs
 
@@ -42,3 +42,27 @@ jobs:
         run: python -m pip install -e ".[test,gui]"
       - name: Start and inspect the GUI offscreen on Windows
         run: python -m pytest -q tests/test_chat_gui_startup.py
+
+  active-chat-acceptance:
+    name: Active Chat acceptance (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install acceptance test dependencies
+        run: python -m pip install -e '.[test,acceptance]'
+      - name: Install Chromium on Linux
+        if: runner.os == 'Linux'
+        run: python -m playwright install --with-deps --no-shell chromium
+      - name: Install Chromium on Windows
+        if: runner.os == 'Windows'
+        run: python -m playwright install --no-shell chromium
+      - name: Verify capture, decision and delivery in Chromium
+        run: python -m pytest -q tests/acceptance

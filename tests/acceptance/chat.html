@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="de">
+<meta charset="utf-8">
+<title>Isolierter Worker-Testchat</title>
+<main id="conversation">
+  <article data-message-author-role="user" data-message-id="history-user">Früherer Test</article>
+  <article data-message-author-role="assistant" data-message-id="history-assistant">Frühere Antwort.</article>
+</main>
+<form data-chatgpt-composer>
+  <textarea id="prompt-textarea" aria-label="Nachricht"></textarea>
+</form>
+<button id="composer-submit-button" type="button" aria-label="Prompt senden" disabled>Senden</button>
+<form><button id="unrelated-submit" type="button" aria-label="Senden">Anderes Formular</button></form>
+<script>
+  const run = "https://github.com/acme/worker-fixture/actions/runs/123";
+  const composer = document.querySelector("#prompt-textarea");
+  const send = document.querySelector("#composer-submit-button");
+  const history = document.querySelector("#conversation");
+  let sequence = 0;
+
+  function appendTurn(role, content) {
+    const node = document.createElement("article");
+    node.dataset.messageAuthorRole = role;
+    node.dataset.messageId = "fixture-turn-" + ++sequence;
+    if (typeof content === "string") node.textContent = content;
+    else node.append(content);
+    history.append(node);
+  }
+
+  function answer() {
+    if (document.body.dataset.scenario === "command") {
+      const pre = document.createElement("pre");
+      const code = document.createElement("code");
+      code.className = "language-powershell";
+      code.textContent = "Get-CimInstance Win32_ComputerSystem\nGet-CimInstance Win32_OperatingSystem";
+      pre.append(code);
+      return pre;
+    }
+    if (document.body.dataset.scenario === "ci") {
+      const paragraph = document.createElement("p");
+      paragraph.className = "markdown";
+      paragraph.append("Bitte überwache den folgenden CI-Workflow: ");
+      const link = document.createElement("a");
+      link.href = run;
+      link.textContent = "CI-Run öffnen";
+      paragraph.append(link);
+      return paragraph;
+    }
+    return document.body.dataset.scenario === "input"
+      ? "Vor dem Fortfahren brauche ich ein Foto vom Typenschild. Bitte lade es hoch."
+      : "Die Prüfung kann mit dem nächsten Schritt fortgesetzt werden.";
+  }
+
+  composer.addEventListener("input", () => { send.disabled = !composer.value.trim(); });
+  document.querySelector("#unrelated-submit").addEventListener("click", () => {
+    document.body.dataset.unrelatedClick = "true";
+  });
+  send.addEventListener("click", () => {
+    const prompt = composer.value.trim();
+    if (!prompt) return;
+    composer.value = "";
+    send.disabled = true;
+    appendTurn("user", prompt);
+    if (["Weiter", "grün", "rot"].includes(prompt)) return;
+    const stop = document.createElement("button");
+    stop.dataset.testid = "stop-button";
+    stop.textContent = "Stoppen";
+    history.append(stop);
+    setTimeout(() => {
+      appendTurn("assistant", answer());
+      stop.remove();
+    }, 550);
+  });
+</script>
+</html>

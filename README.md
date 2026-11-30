@@ -2,6 +2,8 @@
 
 Local Brave/Chromium extension and Python worker for observing completed ChatGPT responses, classifying them with Ollama, and executing explicitly approved SSH command batches.
 
+Die [Entwicklungsmeilensteine und die automatisierte Browser-Abnahme](docs/development.md) beschreiben den gemeinsamen Test von Bridge, Worker und Zustellbeleg.
+
 ## Architecture
 - Brave MV3 extension: observe the ChatGPT Stop button transition and capture only newly completed assistant messages.
 - Local FastAPI service bound to 127.0.0.1, with persistent SQLite queue and audit trail.
