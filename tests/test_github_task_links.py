@@ -162,6 +162,11 @@ def test_completed_run_status_is_visible_for_approved_task():
      f"auch wenn der Run bereits abgeschlossen ist.\n{URL}", URL, URL),
     (f"Überwache {URL}.", "Ich prüfe den Run.", URL),
     (f"Prüfe den Status von {URL} und melde mir das Ergebnis.", URL, URL),
+    (f"{URL} bitte um Überwachung des Jobs", URL, URL),
+    (f"{URL}/\nIch bitte um die Überwachung des Jobs", "Prüfe den Run.", URL),
+    (f"{URL} bitte um Überwachung des Jobs", OTHER, None),
+    (f"{URL} bitte nicht überwachen", URL, None),
+    (URL, "Der Run ist fehlgeschlagen.", None),
     ("Monitoring von CI-Runs ist wichtig.", URL, None),
     ("Den CI-Run überwachen wir bereits.", URL, None),
     ("Erkläre mir CI.", "Du musst jetzt " + URL + " überwachen.", None),
@@ -175,7 +180,8 @@ def test_only_direct_unambiguous_requests_select_a_run_automatically(prompt, rep
     assert requested_run_url(prompt, reply) == expected
 
 
-def test_new_chat_request_enrolls_and_checks_already_completed_run_before_ollama(tmp_path):
+@pytest.mark.parametrize("previous_error", [False, True])
+def test_new_chat_request_enrolls_and_checks_already_completed_run_before_ollama(tmp_path, previous_error):
     class UnavailableOllama:
         calls = 0
 
@@ -192,6 +198,7 @@ def test_new_chat_request_enrolls_and_checks_already_completed_run_before_ollama
 
     store = ChatStore(tmp_path / "chat.sqlite")
     snapshot = snap(f"Bitte überwachen: [{URL}]({URL})")
+    snapshot.messages[0].text = f"{URL} bitte um Überwachung des Jobs"
     ollama = UnavailableOllama()
     with httpx.Client(transport=httpx.MockTransport(github_api)) as client:
         monitor = GitHubRunMonitor(store, client=client, start_thread=False)
@@ -201,6 +208,11 @@ def test_new_chat_request_enrolls_and_checks_already_completed_run_before_ollama
             store.put(snapshot)
             engine.tick()
             assert monitor.list() == []
+            if previous_error:
+                monitor.watch(URL)
+                with store.connect() as db:
+                    db.execute("""UPDATE watched_github_runs SET status='ERROR',active=0,
+                        error='github_run_unavailable',error_notified=1 WHERE url=?""", (URL,))
             completed = snapshot.model_copy(update={"completed_message_id":"assistant-1"})
             store.put(completed)
             engine.tick()

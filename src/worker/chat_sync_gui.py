@@ -16,7 +16,7 @@ from worker.chat_gui_pairing import (
     PairingConfigError, default_config_dir, load_pairing,
 )
 from worker.chat_task_classifier import ChatTaskClassifier
-from worker.chat_tasks import ChatTaskEngine, ACTIONS_REQUIRING_USER, identity
+from worker.chat_tasks import ChatTaskEngine, identity
 from worker.github_run_monitor import GitHubMonitorError, GitHubRunMonitor, parse_run_url
 from worker.github_task_links import TaskRunLinks
 from worker.operator_review_gui import load_local_targets
@@ -46,7 +46,7 @@ def main():
         from PySide6.QtCore import Qt, QTimer, QUrl
         from PySide6.QtGui import QDesktopServices, QFont
         from PySide6.QtWidgets import (
-            QApplication, QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
+            QApplication, QDialog, QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
             QListWidget, QMainWindow, QPushButton, QScrollArea, QSplitter,
             QStyle, QSystemTrayIcon, QTextEdit, QVBoxLayout, QWidget,
         )
@@ -108,6 +108,9 @@ def main():
             self.status = QLabel(
                 f"Bridge 127.0.0.1:{args.port} | Verbindungen lokal")
             header.addWidget(self.status, 1)
+            self.pending_actions_button = QPushButton("Deine Aktion nötig (0)")
+            self.pending_actions_button.clicked.connect(self.show_pending_user_actions)
+            header.addWidget(self.pending_actions_button)
             copy_button = QPushButton("Bridge-Token kopieren")
             copy_button.clicked.connect(
                 lambda: QApplication.clipboard().setText(token))
@@ -601,6 +604,8 @@ def main():
                 origins = run_links.origins(run["url"])
                 message = "\n".join([f'{result} | {state} | {run["name"] or "GitHub Actions"}',
                                      run["url"], *origins])
+                if run["error"] == "github_run_unavailable":
+                    message += "\nRun nicht abrufbar. Bei einem privaten Repository GitHub-Anmeldung prüfen."
                 item = self.github_runs.item(i)
                 if item.text() != message:
                     item.setText(message)
@@ -616,6 +621,8 @@ def main():
                 address = parse_run_url(run["url"])
                 origin = "\n".join(run_links.origins(run["url"])) or "Manuell hinzugefügt"
                 description = f'{address.owner}/{address.repo} · {run["name"] or "Workflow"} · Run {address.run_id}'
+                if run["error"] == "github_run_unavailable":
+                    description += "\nRun nicht abrufbar. Bei einem privaten Repository GitHub-Anmeldung prüfen."
                 self.notified_run_url = address.url
                 self.open_notified_run.show()
                 self.statusBar().showMessage(f"GitHub Actions · {result} · {description} · {origin}", 20000)
@@ -760,23 +767,78 @@ def main():
                 self.model_status.setText("Analyse läuft bereits oder Antwort ist nicht abgeschlossen.")
             self.refresh()
 
+        @staticmethod
+        def user_action_message(row):
+            return {
+                "CONTINUE_REQUIRED": row.get("suggested_next_step") or "ChatGPT wartet auf die Fortsetzung.",
+                "USER_INPUT_REQUIRED": row.get("required_input") or row["reason"] or row["title"],
+                "REVIEW_COMMAND": "Erkannten Befehl in der GUI prüfen.",
+            }[row["action"]]
+
+        def show_pending_user_actions(self):
+            dialog = QDialog(self)
+            dialog.setWindowTitle("Deine Aktion nötig")
+            dialog.resize(700, 470)
+            layout = QVBoxLayout(dialog)
+            entries = QListWidget()
+            layout.addWidget(entries, 1)
+            details = QTextEdit()
+            details.setReadOnly(True)
+            layout.addWidget(details, 2)
+            buttons = QHBoxLayout()
+            layout.addLayout(buttons)
+            acknowledge = QPushButton("Als gelesen markieren")
+            buttons.addWidget(acknowledge)
+            close = QPushButton("Schließen")
+            buttons.addWidget(close)
+            close.clicked.connect(dialog.accept)
+
+            def display():
+                item = entries.currentItem()
+                acknowledge.setEnabled(item is not None)
+                if item is None:
+                    details.setPlainText("Keine ungelesenen Aktionen.")
+                    return
+                row = item.data(Qt.UserRole)
+                lines = [self.user_action_message(row), row["reason"]]
+                for command in row.get("commands", ()):
+                    lines.append(f'{command["shell"]} · {command["risk"]}\n{command["text"]}')
+                details.setPlainText("\n\n".join(dict.fromkeys(filter(None, lines))))
+
+            def populate():
+                entries.clear()
+                for row in tasks.ledger.pending_user_actions():
+                    entries.addItem(f'{row["title"]} · {row["chat_title"] or "Gespeicherter Chat"}')
+                    entries.item(entries.count() - 1).setData(Qt.UserRole, row)
+                entries.setCurrentRow(0)
+                display()
+
+            def mark_read():
+                item = entries.currentItem()
+                if item is not None:
+                    tasks.ledger.acknowledge_user_action(item.data(Qt.UserRole)["task_id"])
+                    populate()
+                    self.notify_user_tasks()
+
+            entries.currentRowChanged.connect(display)
+            acknowledge.clicked.connect(mark_read)
+            populate()
+            dialog.exec()
+
         def notify_user_tasks(self):
-            active = {chat["conversation_id"] for chat in self.chats_data if chat["online"]}
-            for row in tasks.ledger.list(active):
-                if (row["status"] == "DONE" and not row["notified"] and
-                        row["action"] in ACTIONS_REQUIRING_USER):
-                    message = ({
-                        "CONTINUE_REQUIRED": "ChatGPT wartet auf die Fortsetzung.",
-                        "USER_INPUT_REQUIRED": row.get("required_input") or row["title"],
-                        "REVIEW_COMMAND": "Erkannten Befehl in der GUI prüfen.",
-                    })[row["action"]]
-                    if self.tray is not None:
-                        self.tray.showMessage(
-                            "GPT Worker · " + row["title"], message,
-                            QSystemTrayIcon.Information, 8000)
-                    else:
-                        self.statusBar().showMessage(message, 15000)
-                    tasks.ledger.mark_notified(row["task_id"])
+            pending = tasks.ledger.pending_user_actions()
+            self.pending_actions_button.setText(f"Deine Aktion nötig ({len(pending)})")
+            self.pending_actions_button.setEnabled(bool(pending))
+            for row in pending:
+                if row["notified"]:
+                    continue
+                message = self.user_action_message(row)
+                if self.tray is not None:
+                    self.tray.showMessage(
+                        "GPT Worker · Deine Aktion nötig", message, QSystemTrayIcon.Information, 8000)
+                else:
+                    self.statusBar().showMessage("Deine Aktion nötig · " + message, 15000)
+                tasks.ledger.mark_notified(row["task_id"])
 
         def closeEvent(self, event):
             self.timer.stop()

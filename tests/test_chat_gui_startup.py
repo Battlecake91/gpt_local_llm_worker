@@ -15,7 +15,7 @@ def test_gui_chat_message_analysis_navigation(tmp_path):
     hook_dir = tmp_path / "hook"
     hook_dir.mkdir()
     (hook_dir / "sitecustomize.py").write_text(textwrap.dedent("""
-        from PySide6.QtWidgets import QApplication
+        from PySide6.QtWidgets import QApplication, QDialog, QPushButton, QTextEdit
 
         def inspected_exec(self):
             windows = [w for w in self.topLevelWidgets()
@@ -124,6 +124,27 @@ def test_gui_chat_message_analysis_navigation(tmp_path):
                 raise RuntimeError("manual_feedback_not_cleared_on_url_edit")
             if win.github_heading.isHidden():
                 raise RuntimeError("github_section_hidden_for_linked_task")
+            if win.pending_actions_button.text() != "Deine Aktion nötig (1)":
+                raise RuntimeError("archived_action_missing_from_pending_badge")
+
+            pending_checks = []
+
+            def inspect_pending(dialog):
+                detail = dialog.findChild(QTextEdit)
+                if "Typenschild hochladen" not in detail.toPlainText():
+                    raise RuntimeError("pending_dialog_has_no_required_input")
+                button = next(button for button in dialog.findChildren(QPushButton)
+                              if button.text() == "Als gelesen markieren")
+                button.click()
+                if button.isEnabled() or win.pending_actions_button.isEnabled():
+                    raise RuntimeError("pending_action_not_acknowledged")
+                pending_checks.append(True)
+                return 0
+
+            QDialog.exec = inspect_pending
+            win.pending_actions_button.click()
+            if not pending_checks:
+                raise RuntimeError("pending_dialog_check_incomplete")
             print("GUI_MESSAGE_NAVIGATION_OK", flush=True)
             return 0
 
@@ -176,6 +197,14 @@ def test_gui_chat_message_analysis_navigation(tmp_path):
         "mock-qwen", False,
         "https://github.com/Battlecake91/gpt_local_llm_worker/actions/runs/46179364959"
     ))
+    archived = {**latest, "message_id": "archived-a"}
+    assert ledger.begin(99, "archived-chat", archived)
+    archived_key = identity("archived-chat", archived)
+    ledger.update(archived_key, "DONE", TaskDecision(
+        "USER_INPUT_REQUIRED", "Typenschild benötigt", "Ein Foto fehlt", "mock-qwen", False,
+        required_input="Typenschild hochladen",
+    ))
+    ledger.mark_notified(archived_key)
 
     command = [
         sys.executable, "-m", "worker.chat_sync_gui",

@@ -18,6 +18,7 @@ MONITOR = r"(?:überwach\w*|beobacht\w*|verfolg\w*|monitor\w*|watch|await)"
 DIRECT_REQUEST = re.compile(
     rf"^(?:(?:bitte|please)\s+)?(?:"
     rf"(?:überwache?|beobachte?|verfolge?|monitor|monitore|watch|await|warte\s+auf|wait\s+for)\b|"
+    r"(?:ich\s+)?bitte\s+um\s+(?:die\s+|das\s+)?(?:überwachung|beobachtung|verfolgung|monitoring)\b|"
     rf"(?:(?:kannst|könntest|sollst|würdest)\s+du|(?:can|could|would)\s+you)\b.{{0,250}}\b{MONITOR}\b|"
     rf"(?:den|diesen|folgenden)\b.{{0,250}}\b{MONITOR}\b(?=\s*(?:[.!?:]|und\b|$))|"
     rf"beauftrage\s+den\s+worker\b.{{0,320}}\b(?:{MONITOR}|prüf\w*)\b|"
@@ -26,7 +27,7 @@ DIRECT_REQUEST = re.compile(
     r"(?:prüf\w*|check)\b.{0,250}\b(?:meld\w*|benachrichtig\w*|notify|report)\b)",
     re.IGNORECASE,
 )
-CI_CONTEXT = re.compile(r"\b(?:ci|github|workflow|run|build)\b", re.IGNORECASE)
+CI_CONTEXT = re.compile(r"\b(?:ci|github|workflow|run|build|job)\b", re.IGNORECASE)
 NON_REQUEST = re.compile(
     r"\b(?:nicht|kein(?:e[nmrs]?)?|ohne|never|without|do not|don['’]t|hypothetisch|hypothetical|"
     r"beispiel|example)\b", re.IGNORECASE,
@@ -45,10 +46,17 @@ def requested_run_url(prompt: str, answer: str) -> str | None:
     """Match an explicit request and reject competing links in the paired turn."""
     if any(line.lstrip().startswith((">", "~~~", "\x60\x60\x60")) for line in prompt.splitlines()):
         return None
+    user_urls = extract_run_urls(prompt)
     request = " ".join(prompt.split())
+    if user_urls:
+        # People often paste the link before the instruction. Replace only the
+        # validated link, so a random leading URL cannot grant monitoring.
+        for url in user_urls:
+            if request.startswith(url) and request[len(url):].startswith((" ", "/ ")):
+                request = request[len(url):].removeprefix("/").lstrip()
+                break
     if not DIRECT_REQUEST.match(request) or NON_REQUEST.search(request):
         return None
-    user_urls = extract_run_urls(prompt)
     if not user_urls and re.search(r"https?://", request, re.IGNORECASE):
         return None
     if not (user_urls or CI_CONTEXT.search(request)):
@@ -95,7 +103,7 @@ class TaskRunLinks:
                  prompt["text"])).fetchone()
             if origin is None or not TaskLedger.insert(db, tab_id, conversation_id, answer):
                 return False
-            self.monitor.enroll(db, url)
+            self.monitor.enroll(db, url, retry_error=True)
             db.execute("""INSERT INTO task_github_runs
                 (task_id,conversation_id,tab_id,answer_sha256,url,approved,created_at,approved_at,chat_title)
                 VALUES (?,?,?,?,?,1,?,?,?)""",

@@ -53,6 +53,9 @@ class TaskLedger:
                 db.execute("ALTER TABLE chat_tasks ADD COLUMN analysis_details TEXT NOT NULL DEFAULT '{}'")
             if "answer_text" not in columns:
                 db.execute("ALTER TABLE chat_tasks ADD COLUMN answer_text TEXT")
+            if "acknowledged" not in columns:
+                db.execute("ALTER TABLE chat_tasks ADD COLUMN acknowledged INTEGER NOT NULL DEFAULT 0")
+                db.execute("UPDATE chat_tasks SET acknowledged=1 WHERE notified=1")
             # A GUI restart must not leave ANALYZING as a permanent ghost.
             db.execute("""UPDATE chat_tasks SET status='ERROR',
                 reason='analysis_interrupted', updated_at=?
@@ -84,7 +87,7 @@ class TaskLedger:
             db.execute("""UPDATE chat_tasks SET status='QUEUED', action='',
                 title='', reason='', model='', truncated=0, github_run_url=NULL,
                 analysis_details='{}', updated_at=?, tab_id=?, answer_text=?,
-                notified=0 WHERE task_id=?""", (time.time(), tab_id, msg["text"], task_id))
+                notified=0, acknowledged=0 WHERE task_id=?""", (time.time(), tab_id, msg["text"], task_id))
         return True
 
     def update(self, task_id: str, status: str, decision: TaskDecision | None = None,
@@ -131,6 +134,24 @@ class TaskLedger:
     def mark_notified(self, task_id: str):
         with self.lock, self.store.connect() as db:
             db.execute("UPDATE chat_tasks SET notified=1 WHERE task_id=?", (task_id,))
+
+    def pending_user_actions(self) -> list[dict]:
+        actions = sorted(ACTIONS_REQUIRING_USER)
+        placeholders = ",".join("?" for _ in actions)
+        with self.lock, self.store.connect() as db:
+            rows = db.execute(f"""SELECT t.task_id,t.action,t.title,t.reason,t.notified,
+                t.analysis_details,COALESCE(c.title,'') FROM chat_tasks t
+                LEFT JOIN chats c ON c.tab_id=t.tab_id AND c.conversation_id=t.conversation_id
+                WHERE t.status='DONE' AND t.acknowledged=0 AND t.action IN ({placeholders})
+                ORDER BY t.rowid DESC""", actions).fetchall()
+        return [{
+            **json.loads(row[5]), "task_id": row[0], "action": row[1], "title": row[2],
+            "reason": row[3], "notified": bool(row[4]), "chat_title": row[6],
+        } for row in rows]
+
+    def acknowledge_user_action(self, task_id: str):
+        with self.lock, self.store.connect() as db:
+            db.execute("UPDATE chat_tasks SET acknowledged=1 WHERE task_id=?", (task_id,))
 
 
 class ChatTaskEngine:

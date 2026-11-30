@@ -12,9 +12,9 @@ from fastapi.testclient import TestClient
 
 from worker.chat_sync import ChatSnapshot, ChatStore, create_app
 from worker.chat_task_classifier import (
-    ChatTaskClassifier, ClassificationError, assemble_context
+    ChatTaskClassifier, ClassificationError, TaskDecision, assemble_context
 )
-from worker.chat_tasks import ChatTaskEngine, identity
+from worker.chat_tasks import ChatTaskEngine, TaskLedger, identity
 
 
 def profile(root):
@@ -519,6 +519,74 @@ def structured(action, **fields):
     return {"action": action, "title": "Aufgabe", "reason": "Grund",
             "summary": "Ziel der Aufgabe", "required_input": None,
             "suggested_next_step": "Nächster Schritt", "commands": [], "risk": None, **fields}
+
+
+def test_command_indices_reference_full_original_blocks_in_message_order(tmp_path):
+    decision = structured("REVIEW_COMMAND", command_indices=[2, 1], risk="LOW")
+    del decision["commands"]
+    records = []
+    commands = ["Get-Process | Select-Object Name", "uptime\nfree -h"]
+    with client_with_answer(decision, records) as client:
+        result = ChatTaskClassifier(profile(tmp_path), client).classify(messages(
+            f"```powershell\n{commands[0]}\n```\n```bash\n{commands[1]}\n```"))
+    assert [entry.text for entry in result.commands] == commands
+    passed = json.loads(json.loads(records[0].content)["messages"][1]["content"])
+    assert passed["command_candidates"] == [{"id": 1, "text": commands[0]}, {"id": 2, "text": commands[1]}]
+
+
+@pytest.mark.parametrize("indices", [[2], [0], [1, 1], [True], ["1"]])
+def test_invalid_command_indices_never_reference_a_command(tmp_path, indices):
+    decision = structured("REVIEW_COMMAND", command_indices=indices)
+    del decision["commands"]
+    with client_with_answer(decision, []) as client:
+        with pytest.raises(ClassificationError, match="invalid_command_indices"):
+            ChatTaskClassifier(profile(tmp_path), client).classify(messages("```bash\nuptime\n```"))
+
+
+def test_user_action_survives_extraneous_command_and_multiline_model_text(tmp_path):
+    decision = structured("USER_INPUT_REQUIRED", title="GUI\nprüfen", reason="Ein Update\nist erforderlich.",
+                          suggested_next_step="GUI aktualisieren.\nDanach öffnen.", commands=["invented"], risk="HIGH")
+    with client_with_answer(decision, []) as client:
+        result = ChatTaskClassifier(profile(tmp_path), client).classify(messages("Aktualisiere bitte deine GUI."))
+    assert result.title == "GUI prüfen"
+    assert result.required_input == "GUI aktualisieren. Danach öffnen."
+    assert not result.commands
+
+
+@pytest.mark.parametrize(("prompt", "expected"), [
+    ("Gib mir einen PowerShell-Befehl zur Hardware-Übersicht", "REVIEW_COMMAND"),
+    ("Gib mir einen PowerShell-Befehl nur als Beispiel", "NO_ACTION"),
+    ("Gib mir einen PowerShell-Befehl als Beispiel", "NO_ACTION"),
+    ("Was bedeutet der PowerShell-Befehl?", "NO_ACTION"),
+])
+def test_one_source_from_an_explicit_command_request_survives_no_action(tmp_path, prompt, expected):
+    turns = messages("```powershell\nGet-Process\n```")
+    turns[0]["text"] = prompt
+    with client_with_answer(structured("NO_ACTION"), []) as client:
+        result = ChatTaskClassifier(profile(tmp_path), client).classify(turns)
+    assert result.action == expected
+
+
+def test_required_action_stays_pending_after_notification_chat_removal_and_restart(tmp_path):
+    store = ChatStore(tmp_path / "history.sqlite")
+    store.put(snapshot())
+    msg = store.messages(19)[-1]
+    ledger = TaskLedger(store)
+    assert ledger.begin(19, "chat-123", msg)
+    key = identity("chat-123", msg)
+    ledger.update(key, "DONE", TaskDecision("USER_INPUT_REQUIRED", "Update", "GUI aktualisieren",
+                                           "", False, required_input="GUI aktualisieren"))
+    assert ledger.pending_user_actions()[0]["chat_title"] == "Test chat"
+    ledger.mark_notified(key)
+    store.remove(19)
+    ledger = TaskLedger(store)
+    task, = ledger.pending_user_actions()
+    assert task["notified"] and task["required_input"] == "GUI aktualisieren"
+    ledger.acknowledge_user_action(key)
+    assert not TaskLedger(store).pending_user_actions()
+    assert ledger.retry(19, "chat-123", msg)
+    ledger.update(key, "DONE", TaskDecision("REVIEW_COMMAND", "Befehl prüfen", "Kommando", "", False))
+    assert not ledger.pending_user_actions()[0]["notified"]
 
 
 @pytest.mark.parametrize("repeat_request", ["wiederholen", "Wiederhole den PowerShell-Befehl."])

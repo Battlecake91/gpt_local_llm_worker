@@ -1,6 +1,8 @@
 """Isolated GitHub Actions monitor tests. No real GitHub requests."""
 from __future__ import annotations
 
+import json
+import subprocess
 import tempfile
 from pathlib import Path
 
@@ -8,6 +10,7 @@ import httpx
 import pytest
 
 from worker.chat_sync import ChatStore
+from worker import github_run_monitor
 from worker.github_run_monitor import (
     GitHubMonitorError, GitHubRunMonitor, parse_run_url, read_run
 )
@@ -58,6 +61,43 @@ def mock_client(*, status="in_progress", conclusion=None, code=200, run_id=46178
         })
 
     return httpx.Client(transport=httpx.MockTransport(handler)), requests
+
+
+@pytest.mark.parametrize("explicit_token", [True, False])
+@pytest.mark.parametrize("matching", [True, False])
+def test_private_run_cli_fallback_is_exact_and_uses_same_validation(tmp_path, monkeypatch, explicit_token, matching):
+    monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    if explicit_token:
+        monkeypatch.setenv("GITHUB_TOKEN", "test-token")
+    client, requests = mock_client(code=404)
+    monkeypatch.setattr(github_run_monitor.httpx, "Client", lambda **_: client)
+    executable = str(tmp_path / "gh")
+    monkeypatch.setattr(github_run_monitor.shutil, "which", lambda name: executable)
+    calls = []
+
+    def gh(args, **kwargs):
+        calls.append(args)
+        assert kwargs["stderr"] == subprocess.DEVNULL
+        assert kwargs["env"]["GH_PROMPT_DISABLED"] == "1"
+        return subprocess.CompletedProcess(args, 0, stdout=json.dumps({
+            "id": 46178698618 if matching else 1, "html_url": URL,
+            "status": "completed", "conclusion": "failure",
+        }))
+
+    monkeypatch.setattr(github_run_monitor.subprocess, "run", gh)
+    if explicit_token:
+        with pytest.raises(GitHubMonitorError, match="github_run_unavailable"):
+            read_run(parse_run_url(URL))
+        assert calls == []
+        assert requests[0].headers["Authorization"] == "Bearer test-token"
+    else:
+        if matching:
+            assert read_run(parse_run_url(URL))["conclusion"] == "failure"
+        else:
+            with pytest.raises(GitHubMonitorError, match="unexpected_github_run_id"):
+                read_run(parse_run_url(URL))
+        assert calls[0][:7] == [executable, "api", "--hostname", "github.com", "--method", "GET",
+                                "repos/Battlecake91/gpt_local_llm_worker/actions/runs/46178698618"]
 
 
 def test_monitor_never_fetches_until_explicitly_enrolled():

@@ -5,8 +5,11 @@ The monitor NEVER discovers runs from LLM suggestions or launches actions.
 """
 from __future__ import annotations
 
+import json
 import os
 import re
+import shutil
+import subprocess
 import threading
 import time
 from dataclasses import dataclass
@@ -99,6 +102,27 @@ def parse_run_url(value: str) -> RunAddress:
     return RunAddress(match[1], match[2], int(match[3]))
 
 
+def read_run_with_cli(address: RunAddress) -> dict | None:
+    """Use an existing github.com CLI session for this exact read-only endpoint."""
+    executable = shutil.which("gh.exe" if os.name == "nt" else "gh")
+    if executable is None or not os.path.isabs(executable):
+        return None
+    try:
+        result = subprocess.run(
+            [executable, "api", "--hostname", "github.com", "--method", "GET",
+             f"repos/{address.owner}/{address.repo}/actions/runs/{address.run_id}",
+             "--jq", "{id,status,conclusion,html_url,name}"],
+            env={**os.environ, "GH_PROMPT_DISABLED": "1", "GH_NO_UPDATE_NOTIFIER": "1",
+                 "GH_NO_EXTENSION_UPDATE_NOTIFIER": "1", "GH_DEBUG": ""},
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            timeout=10, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            encoding="utf-8",
+        )
+        return json.loads(result.stdout) if result.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
 def read_run(address: RunAddress, *, client: httpx.Client | None = None) -> dict:
     token = os.environ.get("GITHUB_TOKEN", "")
     headers = {"Accept": "application/vnd.github+json",
@@ -116,10 +140,14 @@ def read_run(address: RunAddress, *, client: httpx.Client | None = None) -> dict
         if response.status_code in {403, 429}:
             raise GitHubRequestError("github_rate_limit_or_access_denied",
                                      retry_at=rate_limit_retry_at(response))
-        if response.status_code in {401, 404, 410}:
+        data = None
+        if response.status_code == 404 and not token and client is None:
+            data = read_run_with_cli(address)
+        if data is None and response.status_code in {401, 404, 410}:
             raise GitHubRequestError("github_run_unavailable", permanent=True)
-        response.raise_for_status()
-        data = response.json()
+        if data is None:
+            response.raise_for_status()
+            data = response.json()
     except GitHubRequestError:
         raise
     except (httpx.HTTPError, ValueError) as exc:
@@ -181,13 +209,14 @@ class GitHubRunMonitor:
         return address.url
 
     @staticmethod
-    def enroll(db, url: str, *, restart_inactive: bool = False):
+    def enroll(db, url: str, *, restart_inactive: bool = False, retry_error: bool = False):
         db.execute("""INSERT OR IGNORE INTO watched_github_runs
                     (url,status,name) VALUES (?, 'PENDING', '')""", (url,))
-        if restart_inactive:
+        if restart_inactive or retry_error:
             db.execute("""UPDATE watched_github_runs SET active=1, status='PENDING',
                 next_check=0, error='', failures=0, error_notified=0
-                WHERE url=? AND active=0 AND status<>'completed'""", (url,))
+                WHERE url=? AND active=0 AND (status='ERROR' OR (? AND status<>'completed'))""",
+                (url, restart_inactive))
 
     def unwatch(self, url: str):
         address = parse_run_url(url)
@@ -272,4 +301,4 @@ class GitHubRunMonitor:
         self.stop_event.set()
         self.wakeup.set()
         if self.thread.is_alive():
-            self.thread.join(timeout=14)
+            self.thread.join(timeout=24)

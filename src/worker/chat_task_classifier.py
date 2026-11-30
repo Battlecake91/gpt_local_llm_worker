@@ -47,7 +47,7 @@ COMMAND_REQUEST = re.compile(
     re.IGNORECASE,
 )
 EXPLANATORY = re.compile(
-    r"\b(?:nicht ausführen|do not (?:run|execute)|nur als beispiel|hypothetisch|hypothetical)\b",
+    r"\b(?:nicht ausführen|do not (?:run|execute)|als beispiel|hypothetisch|hypothetical)\b",
     re.IGNORECASE,
 )
 
@@ -154,7 +154,7 @@ class ChatTaskClassifier:
     def classify(self, messages: list[dict]) -> TaskDecision:
         context, truncated = assemble_context(messages)
         answer = context[-1]["text"]
-        sources = command_sources(answer)
+        sources = command_sources(answer)[:64]
         preceding = next((turn["text"] for turn in reversed(context[:-1])
                           if turn["role"] == "user"), "")
         repeated = repeated_command_sources(context, sources)
@@ -232,7 +232,7 @@ class ChatTaskClassifier:
             "A requested repeat is also REVIEW_COMMAND: if the user says 'wiederholen' "
             "after requesting a PowerShell command for a hardware overview, and the "
             "assistant outputs that same runnable command again, choose REVIEW_COMMAND "
-            "and copy the command from the final reply. Identical code and no new "
+            "and select the command from the final reply. Identical code and no new "
             "information or decision do not make the task NO_ACTION. "
             "Use the preceding user request to distinguish an actual requested "
             "command from a code example. Example: user asks 'Gib mir einen "
@@ -255,14 +255,16 @@ class ChatTaskClassifier:
             "and what follows in suggested_next_step. Set required_input to the "
             "specific missing decision, information or manual action for "
             "USER_INPUT_REQUIRED, and null otherwise. Use ERROR when analysis "
-            "cannot be completed. For REVIEW_COMMAND copy complete source strings "
-            "exactly from command_candidates, including whole multiline blocks. "
-            "Do not split, add, or rewrite commands. Set risk to a conservative "
-            "estimate for those commands. Otherwise return commands=[] and risk=null. "
+            "cannot be completed. For REVIEW_COMMAND return command_indices containing "
+            "the IDs of the relevant complete command_candidates. Each candidate has "
+            "a one-based id and its original text. Select each ID at most once. "
+            "Set risk to a conservative estimate for those commands. "
+            "Otherwise return command_indices=[] and risk=null. "
             "Return only the keys declared in the response schema."
         )
         required = {"action", "title", "reason", "github_run_url"}
-        extended = {*DETAIL_FIELDS, "commands", "risk"}
+        extended = {*DETAIL_FIELDS, "command_indices", "risk"}
+        legacy = {*DETAIL_FIELDS, "commands", "risk"}
         schema = {
             "type": "object", "additionalProperties": False,
             "required": sorted(required | extended),
@@ -275,8 +277,8 @@ class ChatTaskClassifier:
                 "github_run_url": {"type": ["string", "null"]},
                 **{key: {"type": ["string", "null"], "maxLength": limit}
                    for key, limit in DETAIL_FIELDS.items()},
-                "commands": {"type": "array", "maxItems": 32,
-                             "items": {"type": "string", "maxLength": MAX_LAST_ANSWER}},
+                "command_indices": {"type": "array", "maxItems": 32,
+                                    "items": {"type": "integer", "minimum": 1, "maximum": 64}},
                 "risk": {"type": ["string", "null"], "enum": [*RISKS, None]},
             },
         }
@@ -291,7 +293,8 @@ class ChatTaskClassifier:
                     "repeated_command_requested": bool(repeated),
                     "context_truncated": truncated,
                     "candidate_run_urls": candidates,
-                    "command_candidates": [source.text for source in sources][:64],
+                    "command_candidates": [{"id": i, "text": source.text}
+                                           for i, source in enumerate(sources, 1)],
                     "classify": "final_assistant_only",
                 }, ensure_ascii=False)},
             ],
@@ -310,43 +313,53 @@ class ChatTaskClassifier:
             data = json.loads(response.json()["message"]["content"])
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
             raise ClassificationError("ollama_unavailable_or_invalid_response") from exc
-        if not isinstance(data, dict) or set(data) not in (required, required | extended):
+        if not isinstance(data, dict) or set(data) not in (required, required | extended, required | legacy):
             raise ClassificationError("invalid_decision_schema")
         action, title, reason = data["action"], data["title"], data["reason"]
         if not isinstance(action, str) or action not in ACTIONS or not isinstance(title, str) or not 1 <= len(title.strip()) <= 100:
             raise ClassificationError("invalid_action_or_title")
         if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 400:
             raise ClassificationError("invalid_reason")
-        if any(ord(ch) < 32 for ch in title + reason):
+        if any(ord(ch) < 32 and ch not in "\t\r\n" for ch in title + reason):
             raise ClassificationError("invalid_control_character")
+        title, reason = " ".join(title.split()), " ".join(reason.split())
         details = {}
         has_details = set(data) != required
         for name, limit in DETAIL_FIELDS.items():
             value = data.get(name)
             if value is not None and (not isinstance(value, str) or
                     not 1 <= len(value.strip()) <= limit or
-                    any(ord(ch) < 32 for ch in value)):
+                    any(ord(ch) < 32 and ch not in "\t\r\n" for ch in value)):
                 raise ClassificationError("invalid_task_detail")
-            details[name] = value.strip() if value else None
-        if has_details and action == "USER_INPUT_REQUIRED" and not details["required_input"]:
-            raise ClassificationError("missing_required_input")
-        if action != "USER_INPUT_REQUIRED":
+            details[name] = " ".join(value.split()) if value else None
+        if action == "USER_INPUT_REQUIRED":
+            details["required_input"] = details["required_input"] or details["suggested_next_step"] or reason
+        else:
             details["required_input"] = None
         if action == "ERROR":
             raise ClassificationError("model_could_not_analyze")
-        commands = data.get("commands", [])
-        risk = data.get("risk")
-        if (not isinstance(commands, list) or len(commands) > 32 or
-                any(not isinstance(command, str) or not command.strip()
-                    or len(command) > MAX_LAST_ANSWER for command in commands) or
-                (risk is not None and risk not in RISKS)):
-            raise ClassificationError("invalid_command_review")
-        if action != "REVIEW_COMMAND" and (commands or risk is not None):
-            raise ClassificationError("unexpected_command_review")
-        try:
-            matched = match_commands(commands, sources[:64])
-        except AnalysisError as exc:
-            raise ClassificationError(str(exc)) from exc
+        matched = ()
+        risk = data.get("risk") if action == "REVIEW_COMMAND" else None
+        if action == "REVIEW_COMMAND" and not repeated_explanation:
+            if risk is not None and risk not in RISKS:
+                raise ClassificationError("invalid_command_review")
+            if "command_indices" in data:
+                indices = data["command_indices"]
+                if (not isinstance(indices, list) or len(indices) > 32 or
+                        any(type(index) is not int or not 1 <= index <= len(sources) for index in indices)
+                        or len(set(indices)) != len(indices)):
+                    raise ClassificationError("invalid_command_indices")
+                matched = tuple(sources[index - 1] for index in sorted(indices))
+            else:
+                commands = data.get("commands", [])
+                if (not isinstance(commands, list) or len(commands) > 32 or
+                        any(not isinstance(command, str) or not command.strip()
+                            or len(command) > MAX_LAST_ANSWER for command in commands)):
+                    raise ClassificationError("invalid_command_review")
+                try:
+                    matched = match_commands(commands, sources)
+                except AnalysisError as exc:
+                    raise ClassificationError(str(exc)) from exc
         if action == "NO_ACTION" and repeated:
             action, matched = "REVIEW_COMMAND", repeated
             title = "Erneut angeforderten Befehl prüfen"
@@ -359,6 +372,14 @@ class ChatTaskClassifier:
             reason = "Der letzte Nutzerbeitrag verlangt die Erklärung erneut."
             details["summary"] = "Die Antwort gibt dieselbe Erklärung erneut aus."
             details["suggested_next_step"] = None
+        elif (action == "NO_ACTION" and len(sources) == 1
+              and COMMAND_REQUEST.match(preceding.strip())
+              and not EXPLANATORY.search(preceding + "\n" + answer)
+              and review(sources[0], None).shell != "unknown"):
+            action, matched = "REVIEW_COMMAND", tuple(sources)
+            title = "Angeforderten Befehl prüfen"
+            reason = "Die Antwort enthält den ausdrücklich angeforderten Befehl."
+            details["suggested_next_step"] = "Originalbefehl und Risikoeinschätzung prüfen."
         if action == "REVIEW_COMMAND" and has_details and not matched:
             raise ClassificationError("no_source_command")
         proposed = data["github_run_url"]
