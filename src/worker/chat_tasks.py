@@ -12,7 +12,7 @@ import time
 from collections.abc import Callable
 from dataclasses import asdict
 
-from worker.chat_task_classifier import ChatTaskClassifier, TaskDecision, pending_pull_ci
+from worker.chat_task_classifier import ChatTaskClassifier, TaskDecision, pending_ci
 from worker.chat_sync import STALE_SECONDS
 
 ACTIONS_REQUIRING_USER = frozenset({"USER_INPUT_REQUIRED", "REVIEW_COMMAND", "CONTINUE_REQUIRED"})
@@ -170,18 +170,19 @@ class TaskLedger:
         with self.lock, self.store.connect() as db:
             db.execute("UPDATE chat_tasks SET acknowledged=1 WHERE task_id=?", (task_id,))
 
-    def repair_current_ci_reviews(self):
+    def repair_current_ci_tasks(self):
         """Repair already classified live replies while retaining their identity."""
         with self.lock, self.store.connect() as db:
-            rows = db.execute("""SELECT DISTINCT t.task_id,m.text FROM chat_tasks t
+            rows = db.execute("""SELECT DISTINCT t.task_id,t.action,m.text FROM chat_tasks t
                 JOIN chats c ON c.conversation_id=t.conversation_id
                 JOIN messages m ON m.tab_id=c.tab_id AND m.message_id=t.message_id AND m.sha256=t.answer_sha256
-                WHERE t.status='DONE' AND t.action='REVIEW_COMMAND' AND c.generating=0
+                WHERE t.status='DONE' AND t.action IN ('REVIEW_COMMAND','USER_INPUT_REQUIRED')
+                  AND c.generating=0
                   AND m.role='assistant' AND m.complete=1 AND c.updated_at>=?
                   AND m.ordinal=(SELECT max(ordinal) FROM messages WHERE tab_id=c.tab_id)""",
                 (time.time() - STALE_SECONDS,)).fetchall()
-            for task_id, answer in rows:
-                if decision := pending_pull_ci(answer):
+            for task_id, action, answer in rows:
+                if decision := pending_ci(answer, result_request_only=action == "USER_INPUT_REQUIRED"):
                     self.write(db, task_id, "DONE", decision)
 
 
@@ -250,7 +251,7 @@ class ChatTaskEngine:
         if not self.auto_enabled:
             return
         with self.store.lock:
-            self.ledger.repair_current_ci_reviews()
+            self.ledger.repair_current_ci_tasks()
             for event in self.store.completions():
                 tab_id, conversation_id, message_id, sha256 = event
                 if self.enqueue(tab_id, conversation_id=conversation_id, message_key=(message_id, sha256),

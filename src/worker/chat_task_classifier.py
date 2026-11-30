@@ -67,6 +67,23 @@ CI_PENDING = re.compile(
     re.IGNORECASE,
 )
 CI_MONITOR_REQUEST = re.compile(r"\b(?:ci(?:-workflow)?|workflow|pr-checks)\s+überwachen\b", re.IGNORECASE)
+CI_RESULT_CONTEXT = re.compile(r"\b(?:ci|github actions)\b", re.IGNORECASE)
+COLOUR_QUOTES = r"""[`*„“"']*"""
+COLOUR_SEPARATOR = rf"{COLOUR_QUOTES}[ \t]*(?:oder|/)[ \t]*{COLOUR_QUOTES}"
+COLOUR_RESULT = rf"{COLOUR_QUOTES}(?:grün{COLOUR_SEPARATOR}rot|rot{COLOUR_SEPARATOR}grün){COLOUR_QUOTES}"
+CI_RESULT_REQUEST = re.compile(
+    rf"^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?(?:bitte[ \t]+)?(?:"
+    rf"(?:das[ \t]+)?(?:ci[- ])?ergebnis[ \t]+(?:bitte[ \t]+)?mit[ \t]+{COLOUR_RESULT}[ \t]+melden\b|"
+    rf"(?:melde|antworte)[ \t]+(?:bitte[ \t]+)?(?:mir[ \t]+)?"
+    rf"(?:(?:das|den)[ \t]+(?:ci[- ])?(?:ergebnis|status)[ \t]+)?"
+    rf"(?:(?:nur|ausschließlich)[ \t]+)?(?:mit[ \t]+)?{COLOUR_RESULT}(?!\w))",
+    re.IGNORECASE | re.MULTILINE,
+)
+CI_ADDITIONAL_USER_STEP = re.compile(
+    r"^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?(?:bitte[ \t]+)?"
+    r"(?:lade|installiere|erteile|bestätige|entscheide|wähle|führe|teste)\b",
+    re.IGNORECASE | re.MULTILINE,
+)
 
 
 class ClassificationError(ValueError):
@@ -105,22 +122,31 @@ def reviewable_sources(answer: str) -> list[CommandSource]:
     ]
 
 
-def pending_pull_ci(answer: str, sources: list[CommandSource] | None = None, *,
-                    truncated: bool = False) -> TaskDecision | None:
-    if not (CI_PENDING.search(answer) or CI_MONITOR_REQUEST.search(answer)):
+def pending_ci(answer: str, sources: list[CommandSource] | None = None, *,
+               truncated: bool = False, result_request_only: bool = False) -> TaskDecision | None:
+    report_requested = bool(CI_RESULT_REQUEST.search(answer))
+    if report_requested:
+        if CI_ADDITIONAL_USER_STEP.search(answer):
+            return None
+    elif result_request_only or not (CI_PENDING.search(answer) or CI_MONITOR_REQUEST.search(answer)):
         return None
     pull_urls = {match[1] + "/checks" for match in PULL_LINK.finditer(answer)}
-    if not pull_urls and not PULL_REFERENCE.search(answer):
+    mentions_pull = bool(pull_urls or PULL_REFERENCE.search(answer))
+    runs = extract_run_urls(answer)
+    if not mentions_pull and not (report_requested and (runs or CI_RESULT_CONTEXT.search(answer))):
         return None
     if sources is None:
         sources = reviewable_sources(answer)
     if sources:
         return None
-    runs = extract_run_urls(answer)
     if len(runs) == 1:
         return TaskDecision("WAIT_GITHUB_ACTIONS", "CI abwarten",
                             "Die weitere Arbeit hängt vom Abschluss der CI ab.", "", truncated,
                             github_run_url=runs[0], requires_user_approval=True, run_resolution="unique")
+    if not mentions_pull:
+        return TaskDecision("WAIT_GITHUB_ACTIONS", "CI-Ergebnis abwarten",
+                            "Die Antwort bittet um das Ergebnis eines CI-Laufs.", "", truncated,
+                            run_resolution="ambiguous" if runs else "missing")
     checks = next(iter(pull_urls)) if len(pull_urls) == 1 else None
     return TaskDecision("WAIT_GITHUB_ACTIONS", "PR-Checks abwarten",
                         "Die Antwort knüpft den nächsten Schritt an das CI-Ergebnis des Pull Requests.",
@@ -209,7 +235,7 @@ class ChatTaskClassifier:
         context, truncated = assemble_context(messages)
         answer = context[-1]["text"]
         sources = reviewable_sources(answer)[:64]
-        if pending := pending_pull_ci(answer, sources, truncated=truncated):
+        if pending := pending_ci(answer, sources, truncated=truncated):
             return pending
         preceding = next((turn["text"] for turn in reversed(context[:-1])
                           if turn["role"] == "user"), "")

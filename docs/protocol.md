@@ -96,6 +96,8 @@ Bridge 0.2.6 erhält zusätzlich belegte GitHub-Links auf Pull Requests und dere
 
 Bridge 0.2.7 entfernt den von ChatGPT angehängten Parameter `utm_source=chatgpt.com` von exakten PR-, Checks- und Run-Links. Ein Auftrag wie „CI-Workflow überwachen“ mit einem eindeutigen PR-Link und ohne konkreten Run führt direkt zur Checks-Ansicht des PR. Die allgemeine Actions-Übersicht eines Repositorys liefert keine Run-ID.
 
+Eine ausdrückliche Aufforderung zur Farbmeldung mit CI- oder PR-Bezug ergibt `WAIT_GITHUB_ACTIONS`. Bei einem PR ohne belegte Adresse zeigt der Worker die fehlende Zuordnung an. Bestehende Fehlklassifikationen der aktuellen vollständig erfassten Antwort können beim nächsten Sync korrigiert werden. Eine Farbantwort benötigt das verifizierte Ergebnis eines eindeutig zugeordneten GitHub-Runs.
+
 ## Lokale Workbench-API
 
 `/workbench/api` verlangt das flüchtige Bearer-Token aus dem lokalen Startlink. `GET /overview` liefert Chats, offene Benutzeraktionen, CI-Runs und SSH-Zielaliase. `GET /chats/{tab_id}/{conversation_id}` liefert den Ausschnitt des Chatverlaufs und die Ansicht der letzten Antwort. `POST /chats/{tab_id}/{conversation_id}/action` akzeptiert `analyse` und `watch_ci` zusammen mit Nachrichten-ID und SHA-256. Für `watch_ci` ist zusätzlich die angezeigte Run-URL erforderlich. Bei geänderter Antwort oder abweichender Zuordnung folgt HTTP 409. `POST /pending/{task_id}/ack` markiert eine Benutzeraktion als gesehen.

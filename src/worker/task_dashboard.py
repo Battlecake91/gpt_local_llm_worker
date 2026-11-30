@@ -75,16 +75,14 @@ def task_view(task: dict | None, link: dict | None) -> dict:
         checks = canonical_pull_checks(task.get("github_pull_checks_url"))
         result["headline"] = "PR-Checks abwarten"
         result["workflow"] = checks or "Pull Request erwähnt · Run-Link fehlt"
-        result["next_step"] = "PR-Checks prüfen." if checks else "PR-Checks in der ChatGPT-Antwort prüfen."
+        result["next_step"] = ("PR-Checks prüfen." if checks else
+                               "Für die Zuordnung fehlt der GitHub-Link zum Pull Request oder zum CI-Run.")
         result["url"] = checks
         return result
     if not link:
         result["workflow"] = ("Mehrere mögliche GitHub-Runs" if task.get("run_resolution") == "ambiguous"
                               else "Kein belegbarer GitHub-Run zugeordnet")
-        result["next_step"] = (
-            "Ollama hat keinen überprüfbaren Run-Link zugeordnet. "
-            "Die Analyse kann erneut gestartet werden."
-        )
+        result["next_step"] = "Für die Überwachung wird ein eindeutiger GitHub-Actions-Run-Link benötigt."
         return result
 
     url = link["url"]

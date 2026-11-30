@@ -15,6 +15,7 @@ from worker.chat_task_classifier import (
     ChatTaskClassifier, ClassificationError, TaskDecision, assemble_context
 )
 from worker.chat_tasks import ChatTaskEngine, TaskLedger, identity
+from worker.task_dashboard import task_view
 
 
 def profile(root):
@@ -558,6 +559,78 @@ def test_extracts_pull_checks_for_requested_ci_without_using_repository_actions(
     assert result.github_run_url is None
 
 
+PR_COLOUR_REQUEST = (
+    "Bei PR #10 sind zwei Regressionstests fehlgeschlagen.\n\n"
+    "Die korrigierten Tests sind eingecheckt.\n\n"
+    "CI für PR #10\n\n"
+    "Bitte das Ergebnis mit `grün` oder `rot` melden.\n\n"
+    "**Produktiv wurde weiterhin nichts verändert.**"
+)
+
+
+@pytest.mark.parametrize(("extra", "resolution", "expected_url"), [
+    ("", "pull_request", None),
+    ("\n[PR #10](https://github.com/acme/heating/pull/10)", "pull_request", None),
+    ("\n[Run](https://github.com/acme/heating/actions/runs/10)", "unique",
+     "https://github.com/acme/heating/actions/runs/10"),
+])
+def test_ci_colour_report_is_classified_before_ollama(tmp_path, extra, resolution, expected_url):
+    requests = []
+    with client_with_answer(structured("USER_INPUT_REQUIRED"), requests) as client:
+        decision = ChatTaskClassifier(profile(tmp_path), client).classify(messages(PR_COLOUR_REQUEST + extra))
+    assert not requests
+    assert decision.action == "WAIT_GITHUB_ACTIONS"
+    assert decision.required_input is None
+    assert decision.run_resolution == resolution
+    assert decision.github_run_url == expected_url
+    assert decision.github_pull_checks_url == ("https://github.com/acme/heating/pull/10/checks" if "/pull/" in extra else None)
+
+
+@pytest.mark.parametrize("answer", [
+    "Bitte das Ergebnis mit `grün` oder `rot` melden.",
+    "CI für PR #10\n\nBitte das Ergebnis mit `grün` oder `rot` melden.\n\nBitte lade auch das Foto hoch.",
+    "CI für PR #10\n\nBitte das Ergebnis nicht mit `grün` oder `rot` melden.",
+])
+def test_colour_words_alone_do_not_override_the_actual_user_action(tmp_path, answer):
+    requests = []
+    with client_with_answer(structured("USER_INPUT_REQUIRED", required_input="Bitte um benötigte Eingabe."), requests) as client:
+        decision = ChatTaskClassifier(profile(tmp_path), client).classify(messages(answer))
+    assert len(requests) == 1
+    assert decision.action == "USER_INPUT_REQUIRED"
+
+
+def test_colour_report_with_run_and_no_pr_reference_is_still_ci(tmp_path):
+    run = "https://github.com/acme/build/actions/runs/10"
+    requests = []
+    with client_with_answer(structured("USER_INPUT_REQUIRED"), requests) as client:
+        decision = ChatTaskClassifier(profile(tmp_path), client).classify(messages(
+            f"[Workflow-Run]({run})\n\nAntworte ausschließlich mit **rot** oder **grün**."
+        ))
+    assert not requests
+    assert decision.action == "WAIT_GITHUB_ACTIONS" and decision.github_run_url == run
+
+
+def test_current_saved_ci_colour_request_is_repaired_without_guessing_a_run(tmp_path):
+    store = ChatStore(tmp_path / "saved.sqlite")
+    store.put(snapshot(reply=PR_COLOUR_REQUEST))
+    ledger = TaskLedger(store)
+    message = store.messages(19)[-1]
+    key = identity("chat-123", message)
+    assert ledger.begin(19, "chat-123", message)
+    ledger.update(key, "DONE", TaskDecision(
+        "USER_INPUT_REQUIRED", "CI-Ergebnis melden", "Ergebnis fehlt", "fixture", False,
+        required_input="grün oder rot melden",
+    ))
+    ledger.repair_current_ci_tasks()
+    task, = ledger.list()
+    assert task["task_id"] == key and task["action"] == "WAIT_GITHUB_ACTIONS"
+    assert not ledger.pending_user_actions()
+    view = task_view(task, None)
+    assert view["headline"] == "PR-Checks abwarten"
+    assert "GitHub-Link" in view["next_step"]
+    assert view["url"] is None and not view["can_approve"]
+
+
 def test_inline_terminal_command_is_still_a_candidate(tmp_path):
     decision = structured("REVIEW_COMMAND", commands=["git status"], risk="LOW")
     with client_with_answer(decision, []) as client:
@@ -575,7 +648,7 @@ def test_latest_saved_pr_review_is_corrected_without_reanalysis(tmp_path):
     assert ledger.begin(19, "chat-123", msg)
     ledger.update(task_id, "DONE", TaskDecision("REVIEW_COMMAND", "Befehl prüfen", "Alter Stand", "", False))
     assert ledger.pending_user_actions()
-    ledger.repair_current_ci_reviews()
+    ledger.repair_current_ci_tasks()
     task, = ledger.list()
     assert task["task_id"] == task_id and task["action"] == "WAIT_GITHUB_ACTIONS"
     assert not ledger.pending_user_actions()
