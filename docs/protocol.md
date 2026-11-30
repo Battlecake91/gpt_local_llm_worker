@@ -90,6 +90,8 @@ Ein verkürzter Folgeauftrag kann als `direct_follow_up` gespeichert werden. Erf
 
 Ein kombinierter Nutzerauftrag zur Erstellung und Überwachung einer CI kann den neu belegten Run direkt aufnehmen. Die Kurzantwort wird erst aus dem bestätigten Abschluss der GitHub-API abgeleitet. Eine Ergebnisprognose aus der Assistentenantwort ist dafür unwirksam.
 
+Ein eindeutig offener Implementierungsschritt kann ein unzutreffendes `USER_INPUT_REQUIRED` des Modells zu `CONTINUE_REQUIRED` korrigieren. Der Worker übernimmt den belegten Schritt aus der Assistentenantwort und verwirft die vom Modell abgeleitete Eingabe. Erkannte Rückfragen, Freigaben, laufende Checks und ausführbare Befehle sperren diese Korrektur. Technische Kennungen und die Bestätigung einer Zeitplangeneration in der beschriebenen Implementierung können Teil des Zwischenstands sein. Die bestehende Outbox prüft weiterhin Opt-in, erfassten Abschluss, Antwortfassung und Schleifenschutz.
+
 Bridge 0.2.6 erhält zusätzlich belegte GitHub-Links auf Pull Requests und deren Checks. Bei einem CI-Wartehinweis ohne ausführbaren Befehl zeigt die GUI den PR-Wartezustand und öffnet die belegte Checks-Seite. Die Freigabe für die Überwachung eines einzelnen Runs setzt weiterhin dessen eindeutige Run-URL voraus.
 
 Bridge 0.2.7 entfernt den von ChatGPT angehängten Parameter `utm_source=chatgpt.com` von exakten PR-, Checks- und Run-Links. Ein Auftrag wie „CI-Workflow überwachen“ mit einem eindeutigen PR-Link und ohne konkreten Run führt direkt zur Checks-Ansicht des PR. Die allgemeine Actions-Übersicht eines Repositorys liefert keine Run-ID.

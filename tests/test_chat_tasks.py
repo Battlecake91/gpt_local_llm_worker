@@ -813,6 +813,76 @@ def test_checkpoint_and_actual_input_are_distinct(tmp_path, action, answer, requ
     assert "Prefer USER_INPUT_REQUIRED" in json.loads(records[0].content)["messages"][0]["content"]
 
 
+COLLECTOR_CHECKPOINT = (
+    "Für die Raumauswahl verwende ich denselben Generationsmarker wie für die Zeitplansollwerte. "
+    "Damit kann die Kaskade erkennen, ob Raumauswahl und Sollwerte aus einer abgeschlossenen "
+    "Veröffentlichung stammen.\n\n"
+    "Den alten, manuell beschreibbaren Datenpunkt einfach zusätzlich zu aktualisieren, wäre weniger sauber: "
+    "Damit hätten wir weiterhin zwei konkurrierende Informationsquellen.\n\n"
+    "Publisher und Kaskade sind auf dem neuen Entwicklungsbranch entsprechend angepasst.\n\n"
+    "Der neue Datenpunkt lautet `Zeitplan.AktiverRaum`. Er wird vor der abschließenden Bestätigung der "
+    "Zeitplangeneration geschrieben und geprüft. Die Kaskade verwendet bei aktiviertem Zeitplan nicht "
+    "mehr die alte Raumauswahl.\n\n"
+    "Der Regressionstest enthält jetzt absichtlich eine falsche alte Raumauswahl, damit genau der bei dir "
+    "aufgetretene Fehler reproduziert wird.\n\n"
+    "Offen ist noch die Anpassung des Laufzeit-Snapshot-Collectors, damit auch die Force-Statusanzeige den "
+    "neuen Datenpunkt verwendet. Sonst wäre zwar die Regelung korrigiert, die Anzeige könnte aber weiterhin "
+    "den alten Raum melden.\n\n"
+    "Die Änderungen sind bisher nur auf dem Branch `fix/heating-active-room-20261130` vorhanden. "
+    "Es wurde noch nichts produktiv installiert."
+)
+
+
+@pytest.mark.parametrize(("prior_request", "addendum", "auto", "observed", "expected_action", "expected_reply"), [
+    ("Mach mit der Raumauswahl weiter.", "", True, True, "CONTINUE_REQUIRED", "Weiter"),
+    ("Mach mit der Raumauswahl weiter.", "", False, True, "CONTINUE_REQUIRED", None),
+    ("Mach mit der Raumauswahl weiter.", "", True, False, "CONTINUE_REQUIRED", None),
+    ("Weiter", "", True, True, "CONTINUE_REQUIRED", None),
+    ("Mach mit der Raumauswahl weiter.", "Bitte erteile dafür deine Freigabe.",
+     True, True, "USER_INPUT_REQUIRED", None),
+    ("Mach mit der Raumauswahl weiter.", "Installiere das Update zuerst auf deinem NAS.",
+     True, True, "USER_INPUT_REQUIRED", None),
+    ("Mach mit der Raumauswahl weiter.", "Die CI läuft noch.",
+     True, True, "USER_INPUT_REQUIRED", None),
+    ("Warte auf meine Freigabe.", "", True, True, "USER_INPUT_REQUIRED", None),
+    ("Mach mit der Raumauswahl weiter.", "Der zu prüfende Befehl lautet `git status`.",
+     True, True, "USER_INPUT_REQUIRED", None),
+])
+def test_development_checkpoint_corrects_invented_deployment_decision_through_outbox(
+        tmp_path, prior_request, addendum, auto, observed, expected_action, expected_reply):
+    answer_text = COLLECTOR_CHECKPOINT + ("\n\n" + addendum if addendum else "")
+    store = ChatStore(tmp_path / "checkpoint.sqlite")
+    turn = snapshot(reply=answer_text, observed=observed)
+    turn.messages[0].text = prior_request
+    turn.document_nonce = "1" * 36
+    model = structured("USER_INPUT_REQUIRED", required_input="Prüfen oder Installieren des Updates",
+                       required_input_kind="DECISION", suggested_next_step="Auf dem NAS installieren.")
+    records = []
+    with client_with_answer(model, records) as client:
+        engine = ChatTaskEngine(store, ChatTaskClassifier(profile(tmp_path), client))
+        try:
+            store.outbox.set_auto("chat-123", auto)
+            store.put(turn)
+            engine.tick()
+            message = store.messages(19)[-1]
+            if not observed:
+                assert engine.enqueue(19, manual=True)
+            engine.jobs.join()
+            task = engine.ledger.list()[0]
+            assert task["action"] == expected_action
+            assert len(records) == 1
+            if expected_action == "CONTINUE_REQUIRED":
+                assert task["required_input"] is None and task["required_input_kind"] is None
+                assert task["suggested_next_step"] == "die Anpassung des Laufzeit-Snapshot-Collectors"
+                assert store.outbox.suggested_reply(19, "chat-123", message["message_id"], message["sha256"]) == "Weiter"
+            reply = store.outbox.ready_reply(19, "chat-123")
+            assert (reply["text"] if reply else None) == expected_reply
+            if reply:
+                assert store.outbox.ready_reply(19, "chat-123") == reply
+        finally:
+            engine.shutdown()
+
+
 def test_restart_ignores_history_and_selected_analysis_uses_only_its_prefix(tmp_path):
     store = ChatStore(tmp_path / "test.sqlite")
     old = snapshot(suffix="old", reply="Historisch")

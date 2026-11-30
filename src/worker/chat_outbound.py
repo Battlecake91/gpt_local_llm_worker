@@ -11,14 +11,12 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from worker.chat_continuation import CONTINUATION_BLOCK, implementation_checkpoint
 from worker.ollama_analysis import command_sources
 
 MAX_DRAFT = 8000
 FRESH_SECONDS = 90
 SEND_SECONDS = 60
-CONTINUATION_BLOCK = re.compile(
-    r"\b(?:freigabe\w*|genehmig\w*|bestätig\w*|passw\w*|approv\w*|confirm\w*|permission\w*|"
-    r"wähle|entscheide|beantworte|lade\s+[^\n.!?]{1,120}\s+hoch|upload)\b", re.IGNORECASE)
 SECRET = re.compile(
     r"-----BEGIN [A-Z ]*PRIVATE KEY-----|"
     r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
@@ -185,7 +183,7 @@ class ChatOutbox:
 
     @staticmethod
     def proposal(db, conversation_id, turn):
-        _, _, message_id, sha, answer, _ = turn
+        _, _, message_id, sha, answer, preceding = turn
         task = db.execute("""SELECT task_id,action,analysis_details FROM chat_tasks
             WHERE conversation_id=? AND message_id=? AND answer_sha256=? AND status='DONE'
             ORDER BY rowid DESC LIMIT 1""", (conversation_id, message_id, sha)).fetchone()
@@ -212,8 +210,8 @@ class ChatOutbox:
             analysis = json.loads(details)
             if (not analysis.get("required_input") and not analysis.get("requires_user_approval")
                     and not analysis.get("commands")
-                    and not command_sources(answer)
-                    and not CONTINUATION_BLOCK.search(answer)):
+                    and (implementation_checkpoint(answer, preceding)
+                         or (not command_sources(answer) and not CONTINUATION_BLOCK.search(answer)))):
                 return "continue:" + message_id, "Weiter"
         return None
 

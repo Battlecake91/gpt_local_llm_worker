@@ -12,6 +12,7 @@ from pathlib import Path
 
 import httpx
 
+from worker.chat_continuation import implementation_checkpoint
 from worker.ollama_analysis import AnalysisError, CommandSource, ProfileStore, command_sources, match_commands
 from worker.command_review import CommandReview, review, target_for
 from worker.github_run_monitor import extract_run_urls, parse_run_url, GitHubMonitorError
@@ -258,6 +259,11 @@ class ChatTaskClassifier:
             "can resume with existing context and no missing decision, approval, "
             "information or external action. 'Die Analyse ist abgeschlossen. Als "
             "Nächstes sollten wir den Treiber testen.' can be CONTINUE_REQUIRED. "
+            "An unfinished implementation step in a branch is a checkpoint when "
+            "the assistant can do it. 'Offen ist noch die Anpassung des Collectors' "
+            "is a coding step. 'Noch nicht produktiv installiert' reports deployment "
+            "status by itself. Require a specific, stated human action before "
+            "classifying that combination as USER_INPUT_REQUIRED. "
             "'Teste den Treiber auf deinem Rechner und teile das Ergebnis' requires "
             "USER_INPUT_REQUIRED. Prefer USER_INPUT_REQUIRED if the reply requires "
             "the human to provide anything before work can resume. "
@@ -402,7 +408,14 @@ class ChatTaskClassifier:
                     any(ord(ch) < 32 and ch not in "\t\r\n" for ch in value)):
                 raise ClassificationError("invalid_task_detail")
             details[name] = " ".join(value.split()) if value else None
-        if action == "CONTINUE_REQUIRED" and details["required_input"]:
+        checkpoint = (implementation_checkpoint(answer, preceding)
+                      if action in {"CONTINUE_REQUIRED", "USER_INPUT_REQUIRED", "NO_ACTION"} else None)
+        if checkpoint:
+            action = "CONTINUE_REQUIRED"
+            title = "Implementierung fortsetzen"
+            reason = "Die Antwort benennt einen offenen Implementierungsschritt."
+            details.update(summary=None, required_input=None, suggested_next_step=checkpoint)
+        elif action == "CONTINUE_REQUIRED" and details["required_input"]:
             action = "USER_INPUT_REQUIRED"
         if action == "USER_INPUT_REQUIRED":
             details["required_input"] = details["required_input"] or details["suggested_next_step"] or reason
