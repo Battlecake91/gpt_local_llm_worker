@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GPT Local Worker</title>
+  <link rel="stylesheet" href="workbench.css">
+  <script src="workbench.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="skip" href="#main">Zum Inhalt</a>
+    <span class="brand">GPT Local Worker</span>
+    <span id="connection" role="status">Verbindung wird geprüft …</span>
+  </header>
+  <div class="workspace">
+    <aside aria-label="Chat-Auswahl">
+      <nav aria-label="Arbeitsbereiche">
+        <button id="open-overview" type="button" aria-current="page">Übersicht</button>
+        <button id="open-ssh" type="button">SSH-Vorbereitung</button>
+      </nav>
+      <h2>Chats</h2>
+      <div id="chat-list"></div>
+    </aside>
+    <main id="main" tabindex="-1">
+      <p id="feedback" role="status" hidden></p>
+      <section id="overview">
+        <h1>Übersicht</h1>
+        <div class="columns">
+          <section aria-labelledby="pending-heading">
+            <h2 id="pending-heading">Deine Aktionen</h2>
+            <div class="stack" id="pending"></div>
+          </section>
+          <section aria-labelledby="runs-heading">
+            <h2 id="runs-heading">CI-Überwachung</h2>
+            <div class="stack" id="runs"></div>
+          </section>
+        </div>
+      </section>
+      <section id="chat-detail" hidden>
+        <h1 id="chat-title">Chat</h1>
+        <div class="columns chat-columns">
+          <article id="task" class="card" aria-label="Aktuelle Aufgabe"></article>
+          <div class="stack">
+            <details id="history" class="card">
+              <summary>Chatverlauf</summary>
+              <div id="turns"></div>
+            </details>
+            <section id="chat-ssh" class="card" aria-label="SSH-Vorschau" hidden></section>
+          </div>
+        </div>
+      </section>
+      <section id="ssh" hidden>
+        <h1>SSH-Vorbereitung</h1>
+        <div class="card">
+          <h2>Prüfmodus · Ausführung gesperrt</h2>
+          <p>Wähle einen Chat mit einem strukturierten SSH-Auftrag. Die Vorschau zeigt Ziel, Hostschlüssel, genaue Befehle und Risikostufen.</p>
+          <h3>Konfigurierte Ziel-Aliase</h3>
+          <p id="targets">Werden geladen …</p>
+        </div>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

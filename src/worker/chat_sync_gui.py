@@ -2,45 +2,30 @@
 from __future__ import annotations
 
 import argparse
-import os
 import signal
 import sys
 import threading
-from pathlib import Path
 
 import uvicorn
 
-from worker.chat_sync import ChatStore, create_app
+from worker.chat_sync import create_app
 from worker.chat_outbound import OutboxError
-from worker.chat_gui_pairing import (
-    PairingConfigError, default_config_dir, load_pairing,
-)
-from worker.chat_task_classifier import ChatTaskClassifier, canonical_pull_checks
-from worker.chat_tasks import ChatTaskEngine, identity
-from worker.github_run_monitor import GitHubMonitorError, GitHubRunMonitor, parse_run_url
-from worker.github_task_links import TaskRunLinks
-from worker.operator_review_gui import load_local_targets
+from worker.chat_runtime import add_worker_options, start_runtime
+from worker.chat_task_classifier import canonical_pull_checks
+from worker.chat_tasks import identity
+from worker.chat_web import mount_workbench
+from worker.github_run_monitor import GitHubMonitorError, parse_run_url
 from worker.task_dashboard import task_view
 from worker.message_presentation import message_status
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--extension-id", default=None,
-                        help="Only needed on first launch or when the extension changes")
-    parser.add_argument("--reset-bridge-token", action="store_true",
-                        help="Explicitly rotate stored development token")
-    parser.add_argument("--bridge-config", type=Path,
-                        default=default_config_dir() / "bridge-credentials.json")
-    parser.add_argument("--port", type=int, default=8766)
-    parser.add_argument("--db", type=Path, default=Path(os.environ.get(
-        "LOCALAPPDATA", str(Path.home()))) / "gpt-local-llm-worker" / "active-chats.sqlite3")
-    parser.add_argument("--ollama-profiles", type=Path, default=Path(os.environ.get(
-        "LOCALAPPDATA", str(Path.home()))) / "gpt-local-llm-worker" / "ollama-profiles.json")
-    parser.add_argument("--targets", type=Path, help="Existing SSH allowlist for advisory review")
-    parser.add_argument("--manual-github", action="store_true",
-                        help="Require per-run confirmation for new GitHub monitoring requests")
+    add_worker_options(parser)
+    parser.add_argument("--web", action="store_true", help="Enable the local browser workbench")
     args = parser.parse_args()
+    if args.web and not 1 <= args.port <= 65535:
+        parser.error("--web benötigt einen festen Port zwischen 1 und 65535")
 
     try:
         from PySide6.QtCore import Qt, QTimer, QUrl
@@ -54,28 +39,15 @@ def main():
         print("PySide6 fehlt: py -m pip install -e '.[gui]'", file=sys.stderr)
         return 2
 
-    try:
-        args.extension_id, token = load_pairing(
-            args.bridge_config, args.extension_id,
-            reset_token=args.reset_bridge_token)
-    except (PairingConfigError, OSError) as exc:
-        parser.error("Bridge-Konfiguration: " + str(exc))
-    allowed_hosts = set()
-    if args.targets is not None:
-        try:
-            allowed_hosts = set(load_local_targets(args.targets))
-        except (ValueError, OSError) as exc:
-            parser.error("SSH-Zielliste: " + str(exc))
-    store = ChatStore(args.db)
-    classifier = ChatTaskClassifier(args.ollama_profiles, allowed_hosts=allowed_hosts)
-    github_monitor = GitHubRunMonitor(store)
-    run_links = TaskRunLinks(store, github_monitor)
-    tasks = ChatTaskEngine(store, classifier,
-                           direct_task=None if args.manual_github else run_links.enroll_requested,
-                           direct_recovery=None if args.manual_github else run_links.recover_current)
-    api = create_app(store, token, args.extension_id)
+    runtime = start_runtime(args, parser)
+    store, tasks, github_monitor, run_links = runtime.store, runtime.tasks, runtime.monitor, runtime.links
+    classifier = tasks.classifier
+    token = runtime.bridge_token
+    api = create_app(store, token, runtime.extension_id,
+                     workbench_port=args.port if args.web else None)
+    web_url = mount_workbench(api, runtime, args.port) if args.web else None
     config = uvicorn.Config(api, host="127.0.0.1", port=args.port,
-                            access_log=False, log_level="warning")
+                            access_log=False, log_level="warning", proxy_headers=False)
     server = uvicorn.Server(config)
     server_thread = threading.Thread(target=server.run, daemon=True)
     server_thread.start()
@@ -112,6 +84,10 @@ def main():
             self.pending_actions_button = QPushButton("Deine Aktion nötig (0)")
             self.pending_actions_button.clicked.connect(self.show_pending_user_actions)
             header.addWidget(self.pending_actions_button)
+            if web_url:
+                workbench_button = QPushButton("Weboberfläche öffnen")
+                workbench_button.clicked.connect(self.open_workbench)
+                header.addWidget(workbench_button)
             copy_button = QPushButton("Bridge-Token kopieren")
             copy_button.clicked.connect(
                 lambda: QApplication.clipboard().setText(token))
@@ -349,8 +325,17 @@ def main():
                     self.message_selection[self.selected_chat_identity] = self.selected_message_key
             self.render_selected()
 
+        def open_workbench(self):
+            if server.started and not server.should_exit:
+                QDesktopServices.openUrl(QUrl(web_url))
+            else:
+                self.statusBar().showMessage("Die lokale Weboberfläche ist noch nicht erreichbar.", 5000)
+
         def refresh(self):
-            tasks.tick()
+            if web_url:
+                runtime.tick()
+            else:
+                tasks.tick()
             self.chats_data = sorted(store.list(), key=lambda chat: chat["tab_id"])
             desired = [chat["tab_id"] for chat in self.chats_data]
             present = [self.chats.item(i).data(Qt.UserRole)
@@ -922,8 +907,7 @@ def main():
 
         def closeEvent(self, event):
             self.timer.stop()
-            tasks.shutdown()
-            github_monitor.shutdown()
+            runtime.close()
             server.should_exit = True
             if self.tray:
                 self.tray.hide()

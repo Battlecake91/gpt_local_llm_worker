@@ -92,3 +92,9 @@ Ein kombinierter Nutzerauftrag zur Erstellung und Überwachung einer CI kann den
 
 Bridge 0.2.6 erhält zusätzlich belegte GitHub-Links auf Pull Requests und deren Checks. Bei einem CI-Wartehinweis ohne ausführbaren Befehl zeigt die GUI den PR-Wartezustand und öffnet die belegte Checks-Seite. Die Freigabe für die Überwachung eines einzelnen Runs setzt weiterhin dessen eindeutige Run-URL voraus.
 
+## Lokale Workbench-API
+
+`/workbench/api` verlangt das flüchtige Bearer-Token aus dem lokalen Startlink. `GET /overview` liefert Chats, offene Benutzeraktionen, CI-Runs und SSH-Zielaliase. `GET /chats/{tab_id}/{conversation_id}` liefert den Ausschnitt des Chatverlaufs und die Ansicht der letzten Antwort. `POST /chats/{tab_id}/{conversation_id}/action` akzeptiert `analyse` und `watch_ci` zusammen mit Nachrichten-ID und SHA-256. Für `watch_ci` ist zusätzlich die angezeigte Run-URL erforderlich. Bei geänderter Antwort oder abweichender Zuordnung folgt HTTP 409. `POST /pending/{task_id}/ack` markiert eine Benutzeraktion als gesehen.
+
+Ein strukturierter `ssh_batch` in der aktuellen abgeschlossenen Antwort kann im Chat-Detail erscheinen. Der v1-Parser prüft ihn gegen die lokale Zielliste. Die Vorschau meldet `batch_sha256` gemäß dem v1-Digest und `answer_sha256` über den synchronisierten Antworttext. Beide Digests und die Risikostufen sind Prüfwerte. Die Workbench erzeugt keine Freigabe-ID und schreibt keinen LIVE-Eintrag.
+

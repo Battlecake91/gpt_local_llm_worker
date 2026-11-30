@@ -20,3 +20,6 @@ markers = ["acceptance: isolated Chromium with the real MV3 extension and loopba
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+worker = ["workbench/*.html", "workbench/*.css", "workbench/*.js"]

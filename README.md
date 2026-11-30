@@ -121,6 +121,21 @@ Token-geschützte Endpunkte: `GET /api/bridge/v1/ollama/profiles`, `POST /api/br
 
 Der **separate, in Brave live geprüfte** Pfad `extension-active/` → `src/worker/chat_sync.py` → `src/worker/chat_sync_gui.py` arbeitet unabhängig vom alten SSH-zentrierten `extension/`-Bridge-Protokoll.
 
+### Lokale Weboberfläche und SSH-Prüfmodus
+
+Die **Übersicht** zeigt offene Eingaben und Prüfungen mit Chat-Namen, Eingabeart und konkreter Anforderung. Die CI-Karte zeigt laufende und abgeschlossene GitHub-Runs. Im jeweiligen Chat stehen die aktuelle Aufgabe und ihre nächste Aktion oben. Die letzten 20 Nachrichten lassen sich bei Bedarf einblenden.
+
+Beende zuerst den laufenden Worker. Starte die Weboberfläche mit der vorhandenen Bridge-Kopplung und öffne den im Terminal ausgegebenen Link.
+
+```powershell
+py -m pip install -e .
+py -m worker.chat_web
+```
+
+Für Windows-Desktop-Benachrichtigungen verwende stattdessen `py -m worker.chat_sync_gui --web` und klicke auf **Weboberfläche öffnen**. Die Qt-Oberfläche bleibt in diesem Modus für Entwürfe, Autoantwort-Einstellungen und Benachrichtigungen verfügbar. Beide Startvarianten verwenden dasselbe Chat- und CI-Register. Starte jeweils nur eine Variante auf Port 8766. Für die Rückkehr zur reinen Desktop-Oberfläche starte den Worker wieder mit `py -m worker.chat_sync_gui`.
+
+Hänge zum Start `--targets "C:\Pfad\zu\targets.json"` an, um eine vorhandene lokale SSH-Zielliste zu laden. Für eine neue Zielliste prüfst du den öffentlichen SSH-Hostschlüssel zuerst unabhängig und verwendest dann die [lokale Einrichtung](#ssh-host-allowlist-lokal-anlegen-noch-keine-ssh-ausführung). In einem synchronisierten Chat zeigt ein [strukturierter SSH-Batch](docs/protocol.md#message-protocol-v1) in der letzten abgeschlossenen Antwort die **SSH-Vorschau** mit Ziel, Fingerprint, Befehlen, Zeitlimits und Risikostufen. Öffne **Prüfsummen**, um Batch und Nachrichtenfassung nachzuvollziehen. Die Vorschau arbeitet offline und speichert keine Freigabe. Der vorbereitete lokale Prüfdialog lässt sich mit `py scripts/operator-review-gui-smoke.py` anhand eines synthetischen Auftrags prüfen. Die Kopplung an einen produktiven Transport und die Live-Abnahme eines Zielsystems stehen separat aus.
+
 Auf `feature/ollama-task-classification-20261128` enthält die PySide6-GUI jetzt einen ausschließlich beratenden Ollama-Taskklassifikator und eine Aufgabenansicht. Ein neues abgeschlossenes ChatGPT-Turn wird zusammen mit dem bisher synchronisierten Gesprächskontext klassifiziert. Erkannte Fälle: `NO_ACTION`, `USER_INPUT_REQUIRED`, `WAIT_GITHUB_ACTIONS`, `REVIEW_COMMAND`. Auch `NO_ACTION` und Analysefehler bleiben nachvollziehbar gespeichert. Über **Letzte Antwort jetzt analysieren** lassen sich historische Antworten bewusst testen. Aus dem Modelloutput werden **keine Befehle, GitHub-Aktionen oder Rückmeldungen automatisch ausgeführt**.
 
 Unter Windows mit vorhandener neuer Erweiterung:

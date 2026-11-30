@@ -1,0 +1,98 @@
+:root {
+  color-scheme: light;
+  font: 16px/1.5 system-ui, sans-serif;
+  color: #172f32;
+  background: #f3f6f5;
+  --paper: #fff;
+  --line: #d3dfdc;
+  --muted: #4a6364;
+  --accent: #13644f;
+  --accent-soft: #dff3ea;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; }
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .5rem 1rem;
+  min-height: 4.1rem;
+  padding: .8rem clamp(1rem, 3vw, 2rem);
+  background: #112e30;
+  color: #d0e7e2;
+}
+.brand { color: white; font-size: 1.15rem; font-weight: 720; }
+#connection { font-size: .9rem; }
+.skip { position: absolute; top: -5rem; }
+.skip:focus { top: .7rem; background: white; padding: .3rem .6rem; }
+.workspace { display: grid; grid-template-columns: minmax(12rem, 17rem) minmax(0, 1fr); min-height: calc(100vh - 4.1rem); }
+aside { background: #edf4f1; padding: 1.35rem 1rem; border-right: 1px solid var(--line); }
+aside h2 { font-size: .88rem; color: var(--muted); margin: 1.6rem .5rem .5rem; }
+aside nav, #chat-list, .stack { display: grid; align-content: start; gap: .45rem; }
+main { width: min(100%, 96rem); padding: clamp(1rem, 4vw, 3rem); overflow-wrap: anywhere; }
+h1 { margin: 0 0 1.45rem; line-height: 1.15; font-size: clamp(1.7rem, 4vw, 2.45rem); letter-spacing: -.025em; }
+h2 { font-size: 1.15rem; margin: 0 0 .65rem; line-height: 1.3; }
+h3 { font-size: 1rem; margin: 0 0 .4rem; }
+p { margin: 0 0 .65rem; }
+p:last-child { margin-bottom: 0; }
+.columns { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: clamp(.85rem, 2vw, 1.6rem); align-items: start; }
+.chat-columns { grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); }
+.card {
+  border: 1px solid var(--line);
+  border-radius: .75rem;
+  background: var(--paper);
+  padding: clamp(.9rem, 2vw, 1.4rem);
+  min-width: 0;
+}
+.stack { gap: .7rem; }
+.muted, .meta { color: var(--muted); }
+.meta { font-size: .86rem; }
+.chat-status { display: block; }
+.message { white-space: pre-wrap; }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-top: .8rem; }
+button, a { touch-action: manipulation; }
+button {
+  font: inherit;
+  font-weight: 620;
+  border: 1px solid var(--line);
+  border-radius: .5rem;
+  background: var(--paper);
+  color: #163d39;
+  padding: .48rem .7rem;
+  cursor: pointer;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+button:hover { border-color: var(--accent); background: #f2faf6; }
+button:disabled { opacity: .6; cursor: default; }
+aside button { display: block; width: 100%; background: transparent; border-color: transparent; }
+button[aria-current="page"] { background: var(--accent-soft); border-color: #afd3c4; color: #0e493b; }
+.primary { background: var(--accent); color: white; border-color: var(--accent); }
+.primary:hover { background: #0b513e; }
+a { color: #0d5e4d; text-underline-offset: .18rem; }
+:focus-visible { outline: 3px solid #346bf1; outline-offset: 3px; }
+.pill { display: inline-block; font-size: .82rem; font-weight: 650; color: #244e46; background: #e6f4ee; padding: .08rem .5rem; border-radius: .35rem; margin-bottom: .55rem; }
+.warning, #feedback { background: #fff2d6; color: #593a0a; }
+#feedback { border: 1px solid #dec594; border-radius: .5rem; padding: .6rem .8rem; margin-bottom: 1rem; }
+summary { cursor: pointer; font-weight: 650; }
+details[open] > summary { margin-bottom: .8rem; }
+.turn { border-top: 1px solid var(--line); padding-top: .65rem; margin-top: .65rem; }
+dl { display: grid; gap: .4rem; margin: .65rem 0 1rem; }
+dt { font-size: .85rem; color: var(--muted); }
+dd { margin: 0; }
+pre { background: #ecf2f1; padding: .65rem; border-radius: .4rem; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+@media (max-width: 66rem) {
+  .chat-columns { grid-template-columns: 1fr; }
+}
+@media (max-width: 49rem) {
+  .workspace, .columns { grid-template-columns: 1fr; }
+  aside { border-right: 0; border-bottom: 1px solid var(--line); padding: .65rem 1rem; }
+  aside nav { display: flex; flex-wrap: wrap; }
+  aside nav button { width: auto; }
+  aside h2 { margin: .45rem .5rem .15rem; }
+  #chat-list { grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr)); max-height: 11rem; overflow: auto; }
+}

@@ -294,7 +294,8 @@ class ChatStore:
                 for r in rows]
 
 
-def create_app(store: ChatStore, token: str, extension_id: str) -> FastAPI:
+def create_app(store: ChatStore, token: str, extension_id: str, *,
+               workbench_port: int | None = None) -> FastAPI:
     if len(token) < 32:
         raise ValueError("weak_token")
     if not re.fullmatch(r"[a-p]{32}", extension_id):
@@ -308,6 +309,22 @@ def create_app(store: ChatStore, token: str, extension_id: str) -> FastAPI:
         # still present the strong bearer token at the endpoint.
         # A supplied Origin is always checked against the configured extension.
         supplied_origin = request.headers.get("origin")
+        path = request.url.path
+        if workbench_port is not None and (path == "/workbench" or path.startswith("/workbench/")):
+            host = f"127.0.0.1:{workbench_port}"
+            if (request.headers.get("host") != host
+                    or supplied_origin not in {None, "http://" + host}
+                    or request.headers.get("sec-fetch-site") not in {None, "none", "same-origin"}):
+                return JSONResponse({"detail": "invalid_workbench_origin"}, status_code=403)
+            response = await call_next(request)
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["Referrer-Policy"] = "no-referrer"
+            response.headers["X-Content-Type-Options"] = "nosniff"
+            response.headers["Content-Security-Policy"] = (
+                "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; "
+                "frame-ancestors 'none'; form-action 'none'; base-uri 'none'"
+            )
+            return response
         if supplied_origin is not None and supplied_origin != origin:
             return JSONResponse({"detail": "invalid_origin"}, status_code=403)
         return await call_next(request)

@@ -1,0 +1,303 @@
+"use strict";
+
+const byId = (id) => document.getElementById(id);
+const sessionKey = "gpt-local-worker.workbench";
+const suppliedToken = location.hash.slice(1);
+if (/^[a-f0-9]{64}$/.test(suppliedToken)) {
+  sessionStorage.setItem(sessionKey, suppliedToken);
+  history.replaceState(null, "", location.pathname);
+}
+const token = sessionStorage.getItem(sessionKey);
+const connection = byId("connection");
+const feedback = byId("feedback");
+let selection = null;
+let chatsKey = "";
+let pendingKey = "";
+let runsKey = "";
+let detailKey = "";
+let refreshing = false;
+let refreshAgain = false;
+let sessionRequired = false;
+
+function node(tag, value, className) {
+  const element = document.createElement(tag);
+  if (value) element.textContent = value;
+  if (className) element.className = className;
+  return element;
+}
+
+function report(message) {
+  feedback.textContent = message;
+  feedback.hidden = !message;
+}
+
+async function request(path, body) {
+  const headers = {Authorization: "Bearer " + token};
+  const options = {headers, cache: "no-store"};
+  if (body !== undefined) {
+    headers["Content-Type"] = "application/json";
+    options.method = "POST";
+    options.body = JSON.stringify(body);
+  }
+  const response = await fetch("api/" + path, options);
+  if (response.status === 401) {
+    sessionRequired = true;
+    sessionStorage.removeItem(sessionKey);
+    throw new Error("Öffne den aktuellen Startlink des Workers.");
+  }
+  if (response.status === 404) throw new Error("Der Chat ist nicht mehr in der Bridge verfügbar.");
+  if (response.status === 409) throw new Error("Die Aufgabe hat sich geändert. Prüfe den aktuellen Stand.");
+  if (!response.ok) throw new Error("Die Anfrage konnte nicht abgeschlossen werden.");
+  return response.json();
+}
+
+function button(label, handler, primary = false) {
+  const element = node("button", label, primary ? "primary" : "");
+  element.type = "button";
+  element.addEventListener("click", () => handler(element));
+  return element;
+}
+
+function actionButton(label, endpoint, body, primary = false) {
+  return button(label, async (element) => {
+    element.disabled = true;
+    try {
+      await request(endpoint, body);
+      report("Aktion übernommen.");
+    } catch (error) {
+      report(error.message);
+    } finally {
+      element.disabled = false;
+      refresh();
+    }
+  }, primary);
+}
+
+function link(url, label) {
+  const github = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:actions\/runs\/[0-9]+|pull\/[0-9]+\/checks)$/;
+  if (!github.test(url || "")) return null;
+  const element = node("a", label);
+  element.href = url;
+  element.target = "_blank";
+  element.rel = "noopener noreferrer";
+  return element;
+}
+
+function select(page, chat = null) {
+  selection = chat;
+  detailKey = "";
+  report("");
+  byId("overview").hidden = page !== "overview";
+  byId("ssh").hidden = page !== "ssh";
+  byId("chat-detail").hidden = page !== "chat";
+  if (page === "chat") {
+    byId("chat-title").textContent = chat.title || "Unbenannter Chat";
+    byId("task").replaceChildren(node("p", "Chat wird geladen …", "muted"));
+    byId("history").open = false;
+    byId("turns").replaceChildren();
+    byId("chat-ssh").hidden = true;
+  }
+  for (const element of document.querySelectorAll("aside button")) element.removeAttribute("aria-current");
+  const selected = page === "chat" ? byId("chat-" + chat.tab_id) : byId("open-" + page);
+  selected?.setAttribute("aria-current", "page");
+  refresh();
+}
+
+function renderChats(chats) {
+  byId("chat-list").replaceChildren(...chats.map((chat) => {
+    const element = button(chat.title || "Unbenannter Chat", () => select("chat", chat));
+    element.id = "chat-" + chat.tab_id;
+    const status = chat.online ? (chat.generating ? "Antwort läuft" : "Verbunden") : "Offline";
+    element.append(node("span", status, "chat-status meta"));
+    if (selection?.tab_id === chat.tab_id && selection.conversation_id === chat.conversation_id) {
+      element.setAttribute("aria-current", "page");
+    }
+    return element;
+  }));
+  if (!chats.length) byId("chat-list").append(node("p", "Kein Chat verbunden.", "muted"));
+}
+
+function renderPending(pending, chats) {
+  byId("pending").replaceChildren(...pending.map((item) => {
+    const card = node("article", "", "card");
+    const chat = chats.find((entry) => entry.conversation_id === item.conversation_id);
+    card.append(node("span", item.label, "pill warning"), node("h3", item.chat_title || "Unbenannter Chat"));
+    const inputKind = {
+      FILE_UPLOAD: "Datei hochladen", APPROVAL: "Freigabe erteilen", DECISION: "Entscheidung treffen",
+      INFORMATION: "Information ergänzen", MANUAL_STEP: "Schritt selbst durchführen",
+    };
+    if (inputKind[item.required_input_kind]) card.append(node("p", inputKind[item.required_input_kind], "meta"));
+    card.append(node("p", item.required_input || item.suggested_next_step || item.title, "message"));
+    const actions = node("div", "", "actions");
+    if (chat) actions.append(button("Chat öffnen", () => select("chat", chat)));
+    actions.append(actionButton("Als gesehen markieren", "pending/" + encodeURIComponent(item.task_id) + "/ack", {}));
+    card.append(actions);
+    return card;
+  }));
+  if (!pending.length) byId("pending").append(node("p", "Derzeit ist keine Eingabe oder Prüfung offen.", "card muted"));
+}
+
+function renderRuns(runs) {
+  byId("runs").replaceChildren(...runs.map((run) => {
+    const card = node("article", "", "card");
+    let status = "Überwachung läuft";
+    let warning = false;
+    if (run.status === "completed") {
+      status = run.conclusion === "success" ? "Erfolgreich" : "Abgeschlossen · " + (run.conclusion || "unbekannt");
+      warning = run.conclusion !== "success";
+    } else if (run.status === "ERROR") {
+      status = "GitHub-Abfrage fehlgeschlagen";
+      warning = true;
+    } else if (!run.active) {
+      status = "Pausiert";
+    }
+    const runLink = link(run.url, "Run auf GitHub öffnen");
+    card.append(node("span", status, warning ? "pill warning" : "pill"),
+      node("h3", run.name || run.url.split("/").slice(3, 5).join("/")));
+    if (run.error) card.append(node("p", run.error, "meta"));
+    if (runLink) card.append(runLink);
+    return card;
+  }));
+  if (!runs.length) byId("runs").append(node("p", "Noch kein GitHub-Run in der Überwachung.", "card muted"));
+}
+
+function renderOverview(data) {
+  const chats = [...data.chats].sort((a, b) => a.tab_id - b.tab_id);
+  const newChatsKey = JSON.stringify(chats);
+  const newPendingKey = JSON.stringify(data.pending);
+  const newRunsKey = JSON.stringify(data.runs);
+  const chatsChanged = chatsKey !== newChatsKey;
+  if (chatsChanged) renderChats(chats);
+  if (chatsChanged || pendingKey !== newPendingKey) renderPending(data.pending, chats);
+  if (runsKey !== newRunsKey) renderRuns(data.runs);
+  chatsKey = newChatsKey;
+  pendingKey = newPendingKey;
+  runsKey = newRunsKey;
+  byId("targets").textContent = data.ssh_targets.join(", ") || "Keine Zielliste geladen. Starte den Worker mit --targets.";
+}
+
+function renderSsh(preview) {
+  const section = byId("chat-ssh");
+  section.hidden = !preview;
+  section.replaceChildren();
+  if (!preview) return;
+  section.append(node("h2", "SSH-Vorschau"), node("span", "Prüfmodus · Ausführung gesperrt", "pill warning"));
+  if (preview.error) {
+    const explanation = {
+      host_not_allowlisted: "Das SSH-Ziel steht nicht in der konfigurierten Zielliste.",
+      invalid_host_key: "Der konfigurierte öffentliche Hostschlüssel ist ungültig.",
+      invalid_target_identity: "Der konfigurierte Host- oder Benutzername ist ungültig.",
+    };
+    section.append(node("p", explanation[preview.error] || "Der SSH-Auftrag entspricht nicht dem Batch-Format."),
+      node("p", preview.error, "meta"));
+    return;
+  }
+  if (preview.description) section.append(node("p", preview.description));
+  const data = node("dl");
+  for (const [label, value] of [
+    ["Auftrag", preview.request_id],
+    ["Ziel " + preview.host_id, preview.username + "@" + preview.hostname + ":" + preview.port],
+    ["SSH-Hostschlüssel", preview.fingerprint],
+    ["Arbeitsverzeichnis", preview.working_directory],
+  ]) {
+    const pair = node("div");
+    pair.append(node("dt", label), node("dd", value));
+    data.append(pair);
+  }
+  section.append(data);
+  for (const command of preview.commands) {
+    section.append(node("h3", command.id + " · " + command.timeout + " s"),
+      node("span", riskLabel(command.risk), command.risk === "LOW" ? "pill" : "pill warning"),
+      node("pre", command.text), node("p", command.reason, "meta"));
+  }
+  const fingerprints = node("details", "", "turn");
+  fingerprints.append(node("summary", "Prüfsummen"),
+    node("p", "Batch SHA-256 " + preview.batch_sha256, "meta"),
+    node("p", "Chat-Antwort SHA-256 " + preview.answer_sha256, "meta"));
+  section.append(fingerprints);
+}
+
+function riskLabel(risk) {
+  return {LOW: "Niedriges Risiko", MEDIUM: "Mittleres Risiko", HIGH: "Hohes Risiko", UNKNOWN: "Risiko ungeklärt"}[risk] || "Risiko ungeklärt";
+}
+
+function renderDetail(detail, endpoint) {
+  const view = detail.view;
+  byId("chat-title").textContent = detail.title || "Unbenannter Chat";
+  const task = byId("task");
+  task.replaceChildren(node("h2", view.headline), node("p", view.next_step, "message"));
+  if (detail.task?.reason) task.append(node("p", detail.task.reason, "muted message"));
+  for (const command of detail.ssh ? [] : detail.task?.commands || []) {
+    task.append(node("span", riskLabel(command.risk), "pill"),
+      node("pre", command.text), node("p", command.risk_reason, "meta"));
+  }
+  const actions = node("div", "", "actions");
+  const runLink = link(view.url, view.url?.endsWith("/checks") ? "PR-Checks öffnen" : "Run auf GitHub öffnen");
+  const answer = detail.answer;
+  if (detail.current && answer) {
+    const origin = {message_id: answer.message_id, sha256: answer.sha256};
+    if (view.can_approve) actions.append(actionButton(view.button, endpoint + "/action",
+      {...origin, kind: "watch_ci", url: view.url}, true));
+    if (!["QUEUED", "ANALYZING"].includes(detail.task?.status)) {
+      actions.append(actionButton("Antwort analysieren", endpoint + "/action", {...origin, kind: "analyse"}));
+    }
+  }
+  if (runLink) actions.append(runLink);
+  if (actions.childElementCount) task.append(actions);
+  task.append(node("p", detail.auto_reply ? "Autoantwort für diesen Chat aktiv" : "Autoantwort für diesen Chat aus", "meta turn"));
+  byId("turns").replaceChildren(...detail.messages.map((message) => {
+    const item = node("article", "", "turn");
+    item.append(node("h3", message.role === "assistant" ? "ChatGPT" : "Du"),
+      node("p", message.text, "message"));
+    return item;
+  }));
+  byId("history").hidden = !detail.messages.length;
+  renderSsh(detail.ssh);
+}
+
+async function refresh() {
+  if (!token || sessionRequired) return;
+  if (refreshing) {
+    refreshAgain = true;
+    return;
+  }
+  refreshing = true;
+  try {
+    const data = await request("overview");
+    renderOverview(data);
+    const chat = selection;
+    if (chat) {
+      if (!data.chats.some((entry) => entry.tab_id === chat.tab_id && entry.conversation_id === chat.conversation_id)) {
+        select("overview");
+        report("Der ausgewählte Chat ist nicht mehr verfügbar.");
+        return;
+      }
+      const endpoint = "chats/" + chat.tab_id + "/" + encodeURIComponent(chat.conversation_id);
+      const detail = await request(endpoint);
+      if (selection === chat && detailKey !== JSON.stringify(detail)) {
+        detailKey = JSON.stringify(detail);
+        renderDetail(detail, endpoint);
+      }
+    }
+    connection.textContent = "Lokal verbunden";
+  } catch (error) {
+    connection.textContent = "Verbindung unterbrochen";
+    report(error.message);
+  } finally {
+    refreshing = false;
+    if (refreshAgain) {
+      refreshAgain = false;
+      refresh();
+    }
+  }
+}
+
+byId("open-overview").addEventListener("click", () => select("overview"));
+byId("open-ssh").addEventListener("click", () => select("ssh"));
+if (token) {
+  refresh();
+  setInterval(refresh, 3000);
+} else {
+  connection.textContent = "Sitzung fehlt";
+  report("Öffne den im Worker angezeigten Startlink für diese Sitzung.");
+}

@@ -133,3 +133,9 @@ Die Ausgabe von Ollama ist vollständig unvertrauenswürdig. Der Worker akzeptie
 - SQLite enthält Chattext, Analyse und manuell angelegte Entwürfe im Benutzerprofil. Der Bearer-Token schützt die API gegen fremde Webseiten. Software mit Zugriff auf das lokale Profil oder den Token liegt außerhalb dieser Vertrauensgrenze.
 - Die lokale Desktop-Meldung enthält den Chat-Titel und die angeforderte Eingabe. Ob Windows diese Angaben auf dem Sperrbildschirm anzeigt, hängt von den Benachrichtigungseinstellungen des Systems ab.
 
+## Lokale Weboberfläche
+
+- Die Workbench akzeptiert den konfigurierten `127.0.0.1`-Host mit Port und prüft Browser-Origin und Fetch-Kontext. Ihr pro Start zufällig erzeugtes Sitzungstoken ist vom Bridge-Token getrennt. Es kommt über den lokalen Startlink im URL-Fragment an, wird aus der sichtbaren URL entfernt und bleibt für Neuladen im Session-Speicher des Tabs. Den Startlink wie einen lokalen Zugangsschlüssel behandeln.
+- Die Browseroberfläche setzt untrusted Nachrichten, Analyse und Befehle als Text. Die Content Security Policy erlaubt lokale Skripte und Stile und sperrt das Einbetten in Frames. Web-Antworten werden mit `Cache-Control: no-store` ausgeliefert.
+- Die Workbench kann eine erneute Analyse, bestätigte lesende CI-Überwachung und das Markieren einer Aufgabe als gesehen anstoßen. SSH erhält eine beratende Vorschau. Die Risikoanzeige ist unabhängig von einer Autorisierung. Es gibt aus diesem UI keine SSH-Ausführungsroute, keine Betreiber-Anmeldung und keinen Chat-Versand.
+

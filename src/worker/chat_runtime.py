@@ -1,0 +1,81 @@
+"""Shared configuration for the desktop and browser entry points."""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+from worker.chat_gui_pairing import PairingConfigError, default_config_dir, load_pairing
+from worker.chat_sync import ChatStore
+from worker.chat_task_classifier import ChatTaskClassifier
+from worker.chat_tasks import ChatTaskEngine, identity
+from worker.github_run_monitor import GitHubRunMonitor
+from worker.github_task_links import TaskRunLinks
+from worker.live_approval import LiveTargetBinding
+from worker.operator_review_gui import load_local_targets
+
+
+def add_worker_options(parser):
+    directory = default_config_dir()
+    data_directory = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "gpt-local-llm-worker"
+    parser.add_argument("--extension-id", help="Required for initial Bridge pairing")
+    parser.add_argument("--reset-bridge-token", action="store_true")
+    parser.add_argument("--bridge-config", type=Path, default=directory / "bridge-credentials.json")
+    parser.add_argument("--port", type=int, default=8766)
+    parser.add_argument("--db", type=Path, default=data_directory / "active-chats.sqlite3")
+    parser.add_argument("--ollama-profiles", type=Path, default=data_directory / "ollama-profiles.json")
+    parser.add_argument("--targets", type=Path, help="Local SSH allowlist for advisory review")
+    parser.add_argument("--manual-github", action="store_true", help="Require per-run approval")
+
+
+@dataclass
+class ChatRuntime:
+    store: ChatStore
+    tasks: ChatTaskEngine
+    monitor: GitHubRunMonitor
+    links: TaskRunLinks
+    extension_id: str
+    bridge_token: str
+    targets: dict[str, LiveTargetBinding]
+
+    def tick(self):
+        self.tasks.tick()
+        chats = [chat for chat in self.store.list() if chat["online"] and not chat["generating"]]
+        conversations = {chat["conversation_id"] for chat in chats}
+        tasks = {row["task_id"]: row for row in self.tasks.ledger.list(conversations)
+                 if row["status"] == "DONE" and row["action"] == "WAIT_GITHUB_ACTIONS"}
+        if not tasks:
+            return
+        for chat in chats:
+            cid, tab = chat["conversation_id"], chat["tab_id"]
+            messages = self.store.messages(tab, conversation_id=cid, online=True)
+            if not messages or messages[-1]["role"] != "assistant" or not messages[-1]["complete"]:
+                continue
+            task_id = identity(cid, messages[-1])
+            task = tasks.get(task_id)
+            if task:
+                self.links.propose(task, chat, messages)
+
+    def close(self):
+        self.tasks.shutdown()
+        self.monitor.shutdown()
+
+
+def start_runtime(args, parser) -> ChatRuntime:
+    try:
+        extension_id, bridge_token = load_pairing(args.bridge_config, args.extension_id,
+                                                  reset_token=args.reset_bridge_token)
+    except (PairingConfigError, OSError) as exc:
+        parser.error("Bridge-Konfiguration: " + str(exc))
+    try:
+        targets = load_local_targets(args.targets) if args.targets else {}
+    except (ValueError, OSError) as exc:
+        parser.error("SSH-Zielliste: " + str(exc))
+    store = ChatStore(args.db)
+    classifier = ChatTaskClassifier(args.ollama_profiles, allowed_hosts=set(targets))
+    monitor = GitHubRunMonitor(store)
+    links = TaskRunLinks(store, monitor)
+    tasks = ChatTaskEngine(store, classifier,
+                           direct_task=None if args.manual_github else links.enroll_requested,
+                           direct_recovery=None if args.manual_github else links.recover_current)
+    return ChatRuntime(store, tasks, monitor, links, extension_id, bridge_token, targets)
