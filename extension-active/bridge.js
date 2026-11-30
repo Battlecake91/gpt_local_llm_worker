@@ -293,7 +293,13 @@
     if (sending || attempted.has(job.job_id)) return fail("delivery_uncertain");
     const guard = sendGuard(job);
     if (guard) return fail(guard);
-    const currentOrigin = () => snapshot()?.messages.find(message => message.message_id === job.message_id);
+    const currentOrigin = () => {
+      const messages = snapshot()?.messages;
+      if (!job.latest_only) return messages?.find(message => message.message_id === job.message_id);
+      const latest = messages?.at(-1);
+      return latest?.role === "assistant" && latest.complete && latest.message_id === job.message_id
+        ? latest : null;
+    };
     const origin = currentOrigin();
     if (!origin?.complete) return fail("origin_message_changed");
     const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(origin.text));

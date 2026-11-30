@@ -80,6 +80,8 @@ def test_gui_chat_message_analysis_navigation(tmp_path):
                 raise RuntimeError("message_specific_github_approval_missing")
             if not win.open_run_button.isVisible():
                 raise RuntimeError("message_specific_github_url_missing")
+            if not win.auto_reply.isVisible() or win.auto_reply.isChecked() or win.send_reply.isVisible():
+                raise RuntimeError("default_off_or_unverified_ci_suggestion")
 
             # Selecting an unrelated user message must clear the result.
             win.message_list.setCurrentRow(0)
@@ -112,12 +114,22 @@ def test_gui_chat_message_analysis_navigation(tmp_path):
             self.processEvents()
             if win.message_list.count() != 2:
                 raise RuntimeError("switch_chat_did_not_change_message_set")
-            if win.selected_task is not None or win.approve_run.isVisible():
+            if win.selected_task["action"] != "CONTINUE_REQUIRED" or win.approve_run.isVisible():
                 raise RuntimeError("cross_chat_task_leak")
             if "Andere Unterhaltung" not in win.message_reference.text():
                 raise RuntimeError("wrong_chat_selected")
+            if win.auto_reply.isChecked() or win.send_reply.text() != "„Weiter“ senden":
+                raise RuntimeError("expected_one_click_reply_while_opt_in_off")
+            win.send_reply.click()
+            if "nächsten Abgleich" not in win.outbound_status.text():
+                raise RuntimeError("button_did_not_authorize_reply")
+            win.auto_reply.click()
+            if not win.auto_reply.isChecked():
+                raise RuntimeError("opt_in_not_saved")
             win.chats.setCurrentRow(0)
             self.processEvents()
+            if win.auto_reply.isChecked():
+                raise RuntimeError("opt_in_leaked_between_chats")
             if win.message_list.count() != 4:
                 raise RuntimeError("return_to_original_chat_failed")
             if win.message_list.currentRow() != 1:
@@ -192,6 +204,7 @@ def test_gui_chat_message_analysis_navigation(tmp_path):
     store.put(ChatSnapshot.model_validate({
         "tab_id": 43, "conversation_id": "other-chat",
         "title": "Andere Unterhaltung", "generating": False,
+        "document_nonce": "1" * 36,
         "messages": [
             {"role": "user", "message_id": "other-u", "complete": True,
              "text": "Hallo, anderer Chat"},
@@ -200,6 +213,12 @@ def test_gui_chat_message_analysis_navigation(tmp_path):
         ],
     }))
     ledger = TaskLedger(store)
+    other = store.messages(43)[-1]
+    assert ledger.begin(43, "other-chat", other)
+    ledger.update(identity("other-chat", other), "DONE", TaskDecision(
+        "CONTINUE_REQUIRED", "Fortsetzen", "Nächster Schritt offen", "mock-qwen", False,
+    ))
+    ledger.acknowledge_user_action(identity("other-chat", other))
     older, latest = store.messages(42)[1], store.messages(42)[-1]
     assert ledger.begin(42, "chat-live", older)
     ledger.update(identity("chat-live", older), "DONE", TaskDecision(

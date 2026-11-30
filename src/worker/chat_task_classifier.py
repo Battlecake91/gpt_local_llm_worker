@@ -347,6 +347,8 @@ class ChatTaskClassifier:
                     any(ord(ch) < 32 and ch not in "\t\r\n" for ch in value)):
                 raise ClassificationError("invalid_task_detail")
             details[name] = " ".join(value.split()) if value else None
+        if action == "CONTINUE_REQUIRED" and details["required_input"]:
+            action = "USER_INPUT_REQUIRED"
         if action == "USER_INPUT_REQUIRED":
             details["required_input"] = details["required_input"] or details["suggested_next_step"] or reason
         else:

@@ -233,6 +233,41 @@ test("confirmed draft is dispatched once to the originating tab and records its 
   assert.equal(JSON.parse(h.requests.find(r=>r.uri.endsWith("/receipt")).options.body).observed_message_id,"new-u1");
 });
 
+test("sync dispatches only a server-authorized fixed reply for the enabled document",async()=>{
+  const snapshot={...route,document_nonce:nonce,generating:false,
+    messages:[{role:"assistant",complete:true}]};
+  let reply={...draft,text:"arbitrary text"};
+  let claimed=false;
+  const h=setup({
+    snapshotResponse:{snapshot},
+    outboundResponse:()=>({status:"SENT",observed_message_id:"new-u2"}),
+    apiResponse:(uri,options)=>{
+      if(uri.endsWith("/ready")) return {ok:true,json:async()=>({reply:claimed?null:reply})};
+      if(uri.endsWith("/claim")) {
+        const body=JSON.parse(options.body);
+        assert.equal(body.approved_reply,true);
+        assert.equal(body.text,"rot");
+        claimed=true;
+        return {ok:true,json:async()=>({claim_id:"3".repeat(32),text:"rot",latest_only:true})};
+      }
+    }
+  });
+  const sync={...route,type:"ACTIVE_SYNC_NOW"};
+  h.store.session.activeTabs={22:"chat-222"};
+  await h.invoke(sync);
+  reply={...draft,text:"rot",document_nonce:"9".repeat(36)};
+  await h.invoke(sync);
+  assert.equal(h.requests.some(r=>r.uri.endsWith("/claim")),false);
+  reply={...draft,text:"rot",document_nonce:nonce};
+  await h.invoke(sync);
+  await h.invoke(sync);
+  const sends=h.messages.filter(item=>item.message.type==="ACTIVE_SEND_DRAFT");
+  assert.equal(sends.length,1);
+  assert.equal(sends[0].id,22);
+  assert.equal(sends[0].message.job.latest_only,true);
+  assert.equal(JSON.parse(h.requests.find(r=>r.uri.endsWith("/receipt")).options.body).observed_message_id,"new-u2");
+});
+
 test("navigation after claim and a broken content channel write failed receipts",async()=>{
   for (const [outbound, onClaim, expected] of [
     [()=>({status:"SENT"}), h=>{h.tabs[1].url="https://chatgpt.com/c/chat-333";}, "tab_closed_or_changed"],

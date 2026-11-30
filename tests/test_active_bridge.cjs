@@ -354,6 +354,22 @@ test("explicit draft inserts the reviewed text and requires a new matching user 
   assert.equal(h.clicks(),1);
 });
 
+test("preauthorized reply can only follow the latest complete assistant turn",async()=>{
+  const h=build({withComposer:true});
+  const origin=h.getSnapshot(true).messages.at(-1);
+  const automatic={...job,text:"Weiter",latest_only:true,message_id:origin.message_id,
+    answer_sha256:createHash("sha256").update(origin.text).digest("hex")};
+  h.newPrompt();
+  h.setGeneration(false,"Spätere Antwort","turn-4:assistant");
+  assert.equal((await h.send(automatic)).error,"origin_message_changed");
+  assert.equal(h.clicks(),0);
+  const latest=h.getSnapshot().messages.at(-1);
+  const receipt=await h.send({...automatic,message_id:latest.message_id,
+    answer_sha256:createHash("sha256").update(latest.text).digest("hex")});
+  assert.equal(receipt.status,"SENT");
+  assert.equal(h.clicks(),1);
+});
+
 test("wrong chat, reload, generation, absent composer and unconfirmed click are not successful",async()=>{
   const h=build({withComposer:true});
   h.getSnapshot(true);

@@ -571,6 +571,14 @@ def test_invalid_or_irrelevant_input_kind_is_discarded(tmp_path, action, kind):
     assert result.action == action and result.required_input_kind is None
 
 
+def test_continuation_with_explicit_missing_input_is_a_user_question(tmp_path):
+    decision = structured("CONTINUE_REQUIRED", required_input="Wähle eine Variante.")
+    with client_with_answer(decision, []) as client:
+        result = ChatTaskClassifier(profile(tmp_path), client).classify(messages())
+    assert result.action == "USER_INPUT_REQUIRED"
+    assert result.required_input == "Wähle eine Variante."
+
+
 @pytest.mark.parametrize(("prompt", "expected"), [
     ("Gib mir einen PowerShell-Befehl zur Hardware-Übersicht", "REVIEW_COMMAND"),
     ("Gib mir einen PowerShell-Befehl nur als Beispiel", "NO_ACTION"),

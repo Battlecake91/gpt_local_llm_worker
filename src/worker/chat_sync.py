@@ -148,10 +148,18 @@ class ChatStore:
                     db.execute("DELETE FROM chat_tab_documents WHERE tab_id=?", (snapshot.tab_id,))
                 db.execute("DELETE FROM messages WHERE tab_id=?", (snapshot.tab_id,))
                 db.executemany("INSERT INTO messages VALUES (?,?,?,?,?,?,?)", rows)
+                tail = rows[-1] if rows else None
+                db.execute("""DELETE FROM chat_auto_reply_turns WHERE tab_id=? AND
+                    (conversation_id<>? OR nonce IS NOT ? OR message_id IS NOT ? OR sha256 IS NOT ?)""",
+                    (snapshot.tab_id, snapshot.conversation_id, snapshot.document_nonce,
+                     tail[2] if tail else None, tail[-1] if tail else None))
                 message_id = snapshot.completed_message_id or (rows[-1][2] if stabilized else None)
                 if message_id is not None:
-                    db.execute("INSERT OR IGNORE INTO chat_completion_inbox VALUES (?,?,?,?,?)",
-                               (snapshot.tab_id, snapshot.conversation_id, message_id, rows[-1][-1], time.time()))
+                    event = (snapshot.tab_id, snapshot.conversation_id, message_id, rows[-1][-1])
+                    inserted = db.execute("INSERT OR IGNORE INTO chat_completion_inbox VALUES (?,?,?,?,?)",
+                                          (*event, time.time())).rowcount
+                    if inserted and snapshot.document_nonce:
+                        self.outbox.capture_completion(db, event, snapshot.document_nonce)
             if candidate is not None:
                 self.observed_replies[snapshot.tab_id] = candidate
             else:
@@ -243,9 +251,10 @@ class ChatStore:
         self.observed_replies.pop(tab_id, None)
         self.capture_baselines.pop(tab_id, None)
         db.execute("""UPDATE chat_outbound SET status='FAILED', error='tab_closed_or_changed'
-                    WHERE tab_id=? AND status='AWAITING_APPROVAL'""", (tab_id,))
+                    WHERE tab_id=? AND status IN ('AWAITING_APPROVAL','READY')""", (tab_id,))
         db.execute("DELETE FROM chat_tab_documents WHERE tab_id=?", (tab_id,))
         db.execute("DELETE FROM chat_completion_inbox WHERE tab_id=?", (tab_id,))
+        db.execute("DELETE FROM chat_auto_reply_turns WHERE tab_id=?", (tab_id,))
         db.execute("DELETE FROM messages WHERE tab_id=?", (tab_id,))
         db.execute("DELETE FROM chats WHERE tab_id=?", (tab_id,))
 
@@ -332,6 +341,11 @@ def create_app(store: ChatStore, token: str, extension_id: str) -> FastAPI:
     def outbound(tab_id: int, conversation_id: str, authorization: str | None = Header(default=None)):
         authenticate(authorization)
         return {"draft": store.outbox.pending(tab_id, conversation_id)}
+
+    @app.post("/v2/outbound/{tab_id}/{conversation_id}/ready")
+    def ready_reply(tab_id: int, conversation_id: str, authorization: str | None = Header(default=None)):
+        authenticate(authorization)
+        return {"reply": store.outbox.ready_reply(tab_id, conversation_id)}
 
     @app.post("/v2/outbound/{job_id}/claim")
     def claim(job_id: str, body: DraftClaim, authorization: str | None = Header(default=None)):

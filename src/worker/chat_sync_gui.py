@@ -46,7 +46,7 @@ def main():
         from PySide6.QtCore import Qt, QTimer, QUrl
         from PySide6.QtGui import QDesktopServices, QFont
         from PySide6.QtWidgets import (
-            QApplication, QDialog, QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
+            QApplication, QCheckBox, QDialog, QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit,
             QListWidget, QMainWindow, QPushButton, QScrollArea, QSplitter,
             QStyle, QSystemTrayIcon, QTextEdit, QVBoxLayout, QWidget,
         )
@@ -224,6 +224,14 @@ def main():
             self.outbound_status = QLabel("")
             self.outbound_status.setWordWrap(True)
             detail_layout.addWidget(self.outbound_status)
+            self.auto_reply = QCheckBox("Autoantwort für diesen Chat")
+            self.auto_reply.setToolTip("Sendet passende Antworten auf neu erfasste Nachrichten in diesem Chat.")
+            self.auto_reply.toggled.connect(self.set_auto_reply)
+            detail_layout.addWidget(self.auto_reply)
+            self.send_reply = QPushButton("Vorschlag senden")
+            self.send_reply.clicked.connect(self.send_suggested_reply)
+            detail_layout.addWidget(self.send_reply)
+            self.selected_reply = None
             self.new_draft = QPushButton("Nachricht an diesen Chat entwerfen")
             self.new_draft.clicked.connect(self.create_draft)
             detail_layout.addWidget(self.new_draft)
@@ -572,7 +580,7 @@ def main():
             self.github_heading.setVisible(show_run)
             self.proposed_run.setVisible(show_run)
             self.analysis_source.setVisible(bool(task))
-            self.render_draft(chat, message)
+            self.render_draft(chat, message, task)
             # Avoid old runs appearing as if they belong to an unrelated
             # selected answer. Global run history stays in manual management.
 
@@ -696,7 +704,21 @@ def main():
             if item:
                 QDesktopServices.openUrl(QUrl(parse_run_url(item.data(Qt.UserRole)).url))
 
-        def render_draft(self, chat, message):
+        def render_draft(self, chat, message, task):
+            self.auto_reply.setVisible(bool(chat))
+            self.auto_reply.blockSignals(True)
+            self.auto_reply.setChecked(bool(chat and store.outbox.auto_enabled(chat["conversation_id"])))
+            self.auto_reply.blockSignals(False)
+            self.selected_reply = None
+            if chat and chat["online"] and message and task and task["status"] == "DONE" and task["action"] in {
+                "CONTINUE_REQUIRED", "WAIT_GITHUB_ACTIONS",
+            }:
+                address = (chat["tab_id"], chat["conversation_id"], message["message_id"], message["sha256"])
+                text = store.outbox.suggested_reply(*address)
+                if text:
+                    self.selected_reply = (*address, text)
+                    self.send_reply.setText(f'„{text}“ senden')
+            self.send_reply.setVisible(self.selected_reply is not None)
             self.current_draft = (store.outbox.latest(chat["tab_id"], chat["conversation_id"],
                                                      message["message_id"], message["sha256"])
                                   if chat and message else None)
@@ -704,10 +726,11 @@ def main():
             state = draft["status"] if draft else ""
             self.new_draft.setVisible(bool(chat and message and message["complete"]))
             self.new_draft.setEnabled(bool(chat and chat["online"] and state not in {
-                "AWAITING_APPROVAL", "SENDING"}))
-            self.cancel_draft.setVisible(state == "AWAITING_APPROVAL")
+                "AWAITING_APPROVAL", "READY", "SENDING"}))
+            self.cancel_draft.setVisible(state in {"AWAITING_APPROVAL", "READY"})
             description = {
                 "AWAITING_APPROVAL": "Entwurf wartet auf Prüfung und Bestätigung im Brave-Popup.",
+                "READY": "Antwort wartet auf den nächsten Abgleich mit Brave.",
                 "SENDING": "Brave prüft den Versand im Ursprungs-Chat.",
                 "SENT": "Neuer Chatbeitrag im Ursprungs-Chat bestätigt.",
                 "FAILED": "Versand fehlgeschlagen.",
@@ -726,6 +749,23 @@ def main():
                     "delivery_uncertain": "Status unklar. Ziel-Chat vor einem neuen Versuch prüfen.",
                 }.get(draft["error"], "")
             self.outbound_status.setText(description)
+
+        def set_auto_reply(self, enabled):
+            chat, _, _ = self.selected_context()
+            if chat:
+                store.outbox.set_auto(chat["conversation_id"], enabled)
+                self.refresh()
+
+        def send_suggested_reply(self):
+            if self.selected_reply is None:
+                return
+            try:
+                store.outbox.send_suggestion(*self.selected_reply)
+            except OutboxError:
+                self.refresh()
+                self.outbound_status.setText("Der Vorschlag ist nicht mehr aktuell.")
+                return
+            self.refresh()
 
         def create_draft(self):
             chat, message, _ = self.selected_context()

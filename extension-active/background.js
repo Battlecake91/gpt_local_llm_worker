@@ -3,6 +3,7 @@ const BASE = "http://127.0.0.1:8766";
 const ACTIVE = "activeTabs";
 const TOKEN = "bridgeToken";
 let inFlight = new Set();
+const repliesInFlight = new Set();
 const syncState = new Map();
 function setSync(tabId, status, error=null, count=0, captureState=null) {
   syncState.set(tabId, {status,error,messageCount:count,captureState,at:new Date().toISOString()});
@@ -134,6 +135,7 @@ async function reconcileTab(tabId, conversationId) {
     if(!Array.isArray(data.messages)) throw Error("invalid_snapshot_messages");
     await api("/v2/snapshot","POST",{...data,tab_id:tabId});
     setSync(tabId,"synced",null,data.messages.length,data.capture_state);
+    await pollReadyReply(tabId,data);
   } catch(e) {
     setSync(tabId,"transfer_error",String(e.message||e).slice(0,150),
       result.snapshot.messages?.length||0);
@@ -152,7 +154,26 @@ async function outboundOrigin(msg) {
   return tab;
 }
 
-async function sendOutbound(msg) {
+async function pollReadyReply(tabId, snapshot) {
+  if (snapshot.generating || !/^[a-f0-9-]{36}$/.test(snapshot.document_nonce || "") ||
+      snapshot.messages.at(-1)?.role !== "assistant" || !snapshot.messages.at(-1)?.complete ||
+      repliesInFlight.has(tabId)) return;
+  repliesInFlight.add(tabId);
+  try {
+    const conversationId = snapshot.conversation_id;
+    const {reply} = await api("/v2/outbound/"+tabId+"/"+encodeURIComponent(conversationId)+"/ready","POST");
+    if (reply?.document_nonce === snapshot.document_nonce &&
+        ["grün","rot","Weiter"].includes(reply.text))
+      await sendOutbound({...reply,tab_id:tabId,conversation_id:conversationId}, true);
+  } catch {
+    // The outbox persists failures after a claim. The next poll may recover
+    // a still-unclaimed reply, including when a compatible worker starts later.
+  } finally {
+    repliesInFlight.delete(tabId);
+  }
+}
+
+async function sendOutbound(msg, approvedReply=false) {
   const tab = await outboundOrigin(msg);
   if (!/^[a-f0-9]{32}$/.test(msg.job_id || "") ||
       !/^[a-f0-9-]{36}$/.test(msg.document_nonce || "") ||
@@ -165,13 +186,16 @@ async function sendOutbound(msg) {
   if (current.snapshot.generating) throw Error("generation_active");
   const route = {tab_id:tab.id,conversation_id:msg.conversation_id,document_nonce:msg.document_nonce};
   const path = "/v2/outbound/" + msg.job_id;
-  const claim = await api(path + "/claim","POST",{...route,text:msg.text});
+  const claim = await api(path + "/claim","POST",
+    {...route,text:msg.text,...(approvedReply ? {approved_reply:true} : {})});
   let receipt;
   try {
     await outboundOrigin(msg);
+    if (approvedReply && (!claim.latest_only || claim.text !== msg.text))
+      throw Error("delivery_uncertain");
     receipt = await chrome.tabs.sendMessage(tab.id,{type:"ACTIVE_SEND_DRAFT",
       job:{...route,job_id:msg.job_id,text:claim.text,message_id:claim.message_id,
-        answer_sha256:claim.answer_sha256}},{frameId:0});
+        answer_sha256:claim.answer_sha256,...(approvedReply ? {latest_only:true} : {})}},{frameId:0});
     if (receipt?.status !== "SENT" && receipt?.status !== "FAILED")
       throw Error("delivery_uncertain");
   } catch (error) {
@@ -217,6 +241,7 @@ chrome.runtime.onMessage.addListener((msg,sender,reply)=>{
         if (!Array.isArray(data.messages)) return {ok:false,error:"invalid_snapshot"};
         await api("/v2/snapshot","POST",{...data,tab_id:tabId});
         setSync(tabId,"synced",null,data.messages.length,data.capture_state);
+        void pollReadyReply(tabId,data);
         return {ok:true,observe:(await enabled())[tabId]===data.conversation_id};
       } catch(e) {
         setSync(tabId,"transfer_error",String(e.message||e).slice(0,150),

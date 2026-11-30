@@ -235,8 +235,9 @@ class ChatTaskEngine:
         with self.store.lock:
             for event in self.store.completions():
                 tab_id, conversation_id, message_id, sha256 = event
-                self.enqueue(tab_id, conversation_id=conversation_id, message_key=(message_id, sha256),
-                             browser_completion=True)
+                if self.enqueue(tab_id, conversation_id=conversation_id, message_key=(message_id, sha256),
+                                browser_completion=True):
+                    self.store.outbox.observe_completion(event)
                 self.store.acknowledge_completion(event)
 
     def _still_current(self, tab_id: int, conversation_id: str, task_id: str) -> bool:

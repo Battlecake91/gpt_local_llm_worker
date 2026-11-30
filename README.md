@@ -282,6 +282,14 @@ Auf `fix/reliable-worker-actions-20261130` kann die Run-URL auch vor der Aufford
 
 Auf `fix/windows-action-notification-context-20261130` nennt die Windows-Meldung oben den Ursprungs-Chat und danach die Eingabeart und die konkrete Bitte. Für ein fehlendes Foto zeigt sie beispielsweise **Chat · Hardware-Abnahme**, **Datei oder Foto hochladen** und **Typenschild hochladen**. Der Worker speichert Chat-Titel mit der Aufgabe. Für ältere Einträge ohne verfügbaren Titel zeigt er die Konversations-ID. Die Statusleiste zeigt dieselben Angaben, falls kein Systemtray verfügbar ist. Für das Update oder den Rollback die GUI schließen, den Fix-Branch beziehungsweise `fix/reliable-worker-actions-20261130` auschecken und die GUI wieder starten. Die vorhandene Bridge kann weiterverwendet werden.
 
+### Autoantwort pro Chat
+
+Im gewünschten synchronisierten Chat **Autoantwort für diesen Chat** einschalten. Die Einstellung ist zunächst aus und bleibt pro Konversation gespeichert. Sie gilt für neu abgeschlossene Antworten. **„grün“ senden**, **„rot“ senden** oder **„Weiter“ senden** autorisiert den gerade sichtbaren Vorschlag auch bei ausgeschalteter Checkbox. Brave verschickt ihn beim nächsten Abgleich im selben Chat und bestätigt den Versand erst, wenn der neue Beitrag sichtbar ist.
+
+Die Farben stammen vom überprüften, dem Chat zugeordneten GitHub-Run. Bei ausstehendem, abgebrochenem oder unbekanntem Ergebnis gibt es keine Farbantwort. **Weiter** gilt für eine erkannte Fortsetzung ohne ausstehende Eingabe, Befehlsprüfung oder Freigabe. Der Worker sendet pro Run und Chat sowie pro Fortsetzungsschritt höchstens einmal und erzeugt auf seine Kurzantwort keine weitere Autoantwort. Tabwechsel, Neuladen, ein neuer Beitrag oder ein gefülltes Eingabefeld können einen Versand verhindern. Ausschalten verwirft noch nicht abgeholte Autoantworten.
+
+Zum Update die GUI schließen, auf `feature/chat-auto-replies-20261130` wechseln und die GUI neu starten. Unter `brave://extensions` die vorhandene Erweiterung aus `extension-active/` neu laden und die gewünschten Chats wie bisher aktivieren. Die **GPT Active Chat Bridge** zeigt Version **0.2.4**. Zum Rollback die GUI schließen, auf `fix/windows-action-notification-context-20261130` wechseln, die Erweiterung neu laden und die GUI wieder starten.
+
 Zum Update die GUI schließen, `fix/reliable-worker-actions-20261130` auschecken und mit `py -m worker.chat_sync_gui` neu starten. Die Bridge 0.2.3 kann weiterverwendet werden. Für den Rollback die GUI schließen, `fix/automatic-github-monitoring-20261130` auschecken und die GUI neu starten. Die zusätzliche SQLite-Spalte kann bestehen bleiben.
 
 Zum Rollback die GUI schließen, die Erweiterung deaktivieren, auf `feature/gui-readability-polish-20261129` wechseln, `extension-active/` neu laden und die GUI wieder starten. Neue Outbox-Datensätze bleiben in SQLite für diese Version gespeichert. Einen offenen Entwurf bei Bedarf vor dem Wechsel verwerfen.
