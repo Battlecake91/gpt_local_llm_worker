@@ -184,6 +184,31 @@ class TaskLedger:
             for task_id, action, answer in rows:
                 if decision := pending_ci(answer, result_request_only=action == "USER_INPUT_REQUIRED"):
                     self.write(db, task_id, "DONE", decision)
+            # Re-extraction can add a link to the same visible reply, which
+            # creates a new digest without a new browser completion.
+            rows = db.execute("""SELECT c.tab_id,c.conversation_id,m.message_id,m.sha256,m.text
+                FROM chats c JOIN messages m USING(tab_id)
+                WHERE c.generating=0 AND c.updated_at>=? AND m.role='assistant' AND m.complete=1
+                  AND m.ordinal=(SELECT max(ordinal) FROM messages WHERE tab_id=c.tab_id)
+                  AND instr(m.text,'https://github.com/')>0
+                  AND EXISTS (SELECT 1 FROM chat_tasks t
+                    WHERE t.conversation_id=c.conversation_id AND t.message_id=m.message_id
+                      AND t.answer_sha256<>m.sha256 AND t.status='DONE' AND t.action='WAIT_GITHUB_ACTIONS'
+                      AND json_extract(t.analysis_details,'$.run_resolution')='pull_request'
+                      AND json_extract(t.analysis_details,'$.github_pull_checks_url') IS NULL)
+                  AND NOT EXISTS (SELECT 1 FROM chat_tasks t
+                    WHERE t.conversation_id=c.conversation_id AND t.message_id=m.message_id
+                      AND t.answer_sha256=m.sha256)
+                  AND NOT EXISTS (SELECT 1 FROM chat_completion_inbox e
+                    WHERE e.tab_id=c.tab_id AND e.conversation_id=c.conversation_id
+                      AND e.message_id=m.message_id AND e.sha256=m.sha256)""",
+                (time.time() - STALE_SECONDS,)).fetchall()
+            for tab, conversation, message_id, sha256, answer in rows:
+                decision = pending_ci(answer)
+                if decision and decision.github_pull_checks_url:
+                    message = dict(message_id=message_id, sha256=sha256, text=answer)
+                    if self.insert(db, tab, conversation, message):
+                        self.write(db, identity(conversation, message), "DONE", decision)
 
 
 class ChatTaskEngine:

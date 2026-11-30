@@ -100,6 +100,8 @@ Eine ausdrückliche Aufforderung zur Farbmeldung mit CI- oder PR-Bezug ergibt `W
 
 Bridge 0.2.8 erfasst auch Repository-Actions-Links, deren sichtbarer Linktext eine PR-Nummer nennt. Bei eindeutiger Zuordnung bildet der Worker daraus die PR-Checks-Adresse. Mehrere verschiedene PR-Zuordnungen bleiben offen. Die Actions-Übersicht enthält weiterhin keine Run-ID.
 
+Mit Bridge 0.2.9 bleiben diese Links auch im Fallback für Antworten ohne erkannten Markdown-Container erhalten. Ein neu erfasster Link der aktuellen bereits als PR-CI klassifizierten Antwort kann beim Sync eine PR-Checks-Ansicht für ihre neue Textfassung erhalten. Dieser Pfad erzeugt kein neues Abschlussereignis.
+
 ## Lokale Workbench-API
 
 `/workbench/api` verlangt das flüchtige Bearer-Token aus dem lokalen Startlink. `GET /overview` liefert Chats, offene Benutzeraktionen, CI-Runs und SSH-Zielaliase. `GET /chats/{tab_id}/{conversation_id}` liefert den Ausschnitt des Chatverlaufs und die Ansicht der letzten Antwort. `POST /chats/{tab_id}/{conversation_id}/action` akzeptiert `analyse` und `watch_ci` zusammen mit Nachrichten-ID und SHA-256. Für `watch_ci` ist zusätzlich die angezeigte Run-URL erforderlich. Bei geänderter Antwort oder abweichender Zuordnung folgt HTTP 409. `POST /pending/{task_id}/ack` markiert eine Benutzeraktion als gesehen.

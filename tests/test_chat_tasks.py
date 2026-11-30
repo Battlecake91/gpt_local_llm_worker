@@ -652,6 +652,37 @@ def test_current_saved_ci_colour_request_is_repaired_without_guessing_a_run(tmp_
     assert view["url"] is None and not view["can_approve"]
 
 
+@pytest.mark.parametrize("observed", [False, True])
+def test_current_pr_link_is_restored_on_resync_without_browser_completion(tmp_path, observed):
+    store = ChatStore(tmp_path / "saved.sqlite")
+    store.put(snapshot(reply=PR_COLOUR_REQUEST))
+    ledger = TaskLedger(store)
+    original = store.messages(19)[-1]
+    original_key = identity("chat-123", original)
+    assert ledger.begin(19, "chat-123", original)
+    ledger.update(original_key, "DONE", TaskDecision(
+        "WAIT_GITHUB_ACTIONS", "PR-Checks abwarten", "Link fehlt", "fixture", False,
+        run_resolution="pull_request",
+    ))
+    enriched = PR_COLOUR_REQUEST.replace(
+        "CI für PR #10", "[CI für PR #10](https://github.com/acme/heating/actions)")
+    store.put(snapshot(reply=enriched, observed=observed))
+    updated = store.messages(19)[-1]
+    ledger.repair_current_ci_tasks()
+    ledger.repair_current_ci_tasks()
+    tasks = {row["task_id"]: row for row in ledger.list()}
+    assert tasks[original_key]["github_pull_checks_url"] is None
+    if observed:
+        assert len(tasks) == 1
+        assert store.completions()
+    else:
+        assert len(tasks) == 2
+        row = tasks[identity("chat-123", updated)]
+        assert row["github_pull_checks_url"] == "https://github.com/acme/heating/pull/10/checks"
+        assert row["github_run_url"] is None
+        assert not store.completions()
+
+
 def test_inline_terminal_command_is_still_a_candidate(tmp_path):
     decision = structured("REVIEW_COMMAND", commands=["git status"], risk="LOW")
     with client_with_answer(decision, []) as client:

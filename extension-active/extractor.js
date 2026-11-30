@@ -6,6 +6,10 @@
   const BLOCK = new Set(['P','H1','H2','H3','H4','H5','H6','BLOCKQUOTE','LI','UL','OL','TABLE','TR']);
   const GITHUB_LINK = /^(https:\/\/github\.com\/[A-Za-z0-9_-][A-Za-z0-9_.-]*\/[A-Za-z0-9_-][A-Za-z0-9_.-]*\/(?:actions(?:\/runs\/[1-9][0-9]{0,18})?|pull\/[1-9][0-9]{0,18}(?:\/checks)?))\/?(?:\?utm_source=chatgpt\.com)?$/;
   const PR_LABEL = /\b(?:pull request|pr)\s+#([1-9][0-9]{0,18})\b/i;
+  function githubLink(href, label) {
+    const link = GITHUB_LINK.exec(href || '')?.[1];
+    return link && (!link.endsWith('/actions') || PR_LABEL.test(label)) ? link : null;
+  }
   const nodes = element => Array.from(element.childNodes || []);
   // Syntax highlighters and editors may render each source line as a separate div.
   // textContent joins those lines; reconstruct from line elements before transport.
@@ -47,8 +51,8 @@
     if (!nodes(element).length) body = element.innerText ?? element.textContent ?? '';
     if (tag === 'A') {
       const href = element.getAttribute?.('href') || '';
-      const link = GITHUB_LINK.exec(href)?.[1];
-      if (link && (!link.endsWith('/actions') || PR_LABEL.test(body)))
+      const link = githubLink(href, body);
+      if (link)
         return body === href || body === link ? link : '[' + body + '](' + link + ')';
     }
     if (tag === 'CODE') return `\`${body}\``;
@@ -63,7 +67,12 @@
     const candidates = [...(message.querySelectorAll?.(SELECTOR) || [])];
     // Selected subtrees must not be serialized twice (e.g. <pre> inside markdown).
     const top = candidates.filter((candidate, i) => !candidates.some((prior, j) => j < i && prior.contains?.(candidate)));
-    if (!top.length) return (message.innerText ?? message.textContent ?? '').replace(/\r\n?/g, '\n');
+    if (!top.length) {
+      const links = Array.from(message.querySelectorAll?.('a[href]') || []);
+      if (links.some(anchor => githubLink(anchor.getAttribute('href'), anchor.innerText ?? anchor.textContent ?? '')))
+        return render(message).replace(/^\n+|\n+$/g, '');
+      return (message.innerText ?? message.textContent ?? '').replace(/\r\n?/g, '\n');
+    }
     return top.map(render).map(s => s.replace(/^\n+|\n+$/g, '')).filter(Boolean).join('\n\n');
   }
   function inspectStructure(message) {

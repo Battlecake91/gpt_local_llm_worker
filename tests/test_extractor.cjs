@@ -117,3 +117,12 @@ test('active bridge preserves repository Actions only when the anchor names a PR
     el('a',[txt('CI-Übersicht')],{href})]);
   assert.equal(activeExtract(message([p])), '[CI für PR #10]('+actions+') · CI-Übersicht');
 });
+
+test('active bridge preserves a PR anchor without a recognized markdown wrapper',()=>{
+  const {extract: activeExtract}=require('../extension-active/extractor.js');
+  const actions='https://github.com/acme/heating/actions';
+  const anchor=el('a',[txt('CI für PR #10')],{href:actions+'?utm_source=chatgpt.com'});
+  const bubble=el('div',[el('p',[txt('Tests korrigiert.')]),el('p',[anchor])]);
+  bubble.querySelectorAll=selector=>selector==='a[href]'?[anchor]:[];
+  assert.equal(activeExtract(bubble), 'Tests korrigiert.\n\n[CI für PR #10]('+actions+')');
+});
