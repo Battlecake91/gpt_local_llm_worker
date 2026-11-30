@@ -4,6 +4,7 @@
   const SELECTOR = '[data-markdown-text-style="assistant-message"],.markdown,[data-message-text],pre';
   const SKIP = new Set(['BUTTON','SVG','STYLE','SCRIPT','NOSCRIPT','TEXTAREA','INPUT']);
   const BLOCK = new Set(['P','H1','H2','H3','H4','H5','H6','BLOCKQUOTE','LI','UL','OL','TABLE','TR']);
+  const GITHUB_LINK = /^(https:\/\/github\.com\/[A-Za-z0-9_-][A-Za-z0-9_.-]*\/[A-Za-z0-9_-][A-Za-z0-9_.-]*\/(?:actions\/runs\/[1-9][0-9]{0,18}|pull\/[1-9][0-9]{0,18}(?:\/checks)?))\/?(?:\?utm_source=chatgpt\.com)?$/;
   const nodes = element => Array.from(element.childNodes || []);
   // Syntax highlighters and editors may render each source line as a separate div.
   // textContent joins those lines; reconstruct from line elements before transport.
@@ -45,8 +46,8 @@
     if (!nodes(element).length) body = element.innerText ?? element.textContent ?? '';
     if (tag === 'A') {
       const href = element.getAttribute?.('href') || '';
-      if (/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/(?:actions\/runs\/[1-9][0-9]{0,18}|pull\/[1-9][0-9]{0,18}(?:\/checks)?)\/?$/.test(href))
-        return body === href ? href : '[' + body + '](' + href + ')';
+      const link = GITHUB_LINK.exec(href)?.[1];
+      if (link) return body === href || body === link ? link : '[' + body + '](' + link + ')';
     }
     if (tag === 'CODE') return `\`${body}\``;
     if (tag === 'STRONG' || tag === 'B') return `**${body}**`;

@@ -311,6 +311,8 @@ Auf `fix/ci-auto-reply-delivery-20261130` mit **Bridge 0.2.5** startet auch ein 
 
 Für **PR-Checks** auf `fix/ci-pr-classification-20261130` die Worker-GUI neu starten. Sie korrigiert einen aktuellen, fälschlich als Befehlsprüfung gespeicherten PR-CI-Wartehinweis. Neue Beiträge mit PR-Link werden mit **Bridge 0.2.6** als Links übertragen. Dazu die vorhandene Erweiterung unter `brave://extensions` neu laden. Für den Rollback zur Vorgängerversion auf `fix/ci-new-run-delegation-20261130` wechseln und Worker sowie Bridge aus diesem Stand neu laden.
 
+**Bridge 0.2.7** übernimmt PR- und Run-Links auch mit ChatGPTs Verweisparameter. Worker neu starten und die Erweiterung unter `brave://extensions` neu laden. Bei einem bereits erfassten Beitrag den Chat erneut synchronisieren und diese Antwort einmal analysieren. Die Aktion **PR-Checks öffnen** führt zu den Checks des konkreten Pull Requests.
+
 Zum Update die GUI schließen, `fix/reliable-worker-actions-20261130` auschecken und mit `py -m worker.chat_sync_gui` neu starten. Die Bridge 0.2.3 kann weiterverwendet werden. Für den Rollback die GUI schließen, `fix/automatic-github-monitoring-20261130` auschecken und die GUI neu starten. Die zusätzliche SQLite-Spalte kann bestehen bleiben.
 
 Zum Rollback die GUI schließen, die Erweiterung deaktivieren, auf `feature/gui-readability-polish-20261129` wechseln, `extension-active/` neu laden und die GUI wieder starten. Neue Outbox-Datensätze bleiben in SQLite für diese Version gespeichert. Einen offenen Entwurf bei Bedarf vor dem Wechsel verwerfen.

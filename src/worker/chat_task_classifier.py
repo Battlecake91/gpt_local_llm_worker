@@ -56,13 +56,16 @@ INLINE_TERMINAL = re.compile(
     r"systemctl|zfs|zpool|pip|pytest|ls|cat|grep|rg)\s+\S", re.IGNORECASE,
 )
 PULL_URL = r"https://github\.com/[A-Za-z0-9_-][A-Za-z0-9_.-]*/[A-Za-z0-9_-][A-Za-z0-9_.-]*/pull/[1-9][0-9]{0,18}"
-PULL_LINK = re.compile(rf"(?<![\w/@.=%-])({PULL_URL})(?:/checks)?/?(?![\w/?#&@.=%-])")
+PULL_LINK = re.compile(
+    rf"(?<![\w/@.=%-])({PULL_URL})(?:/checks)?/?(?:\?utm_source=chatgpt\.com)?(?![\w/?#&@.=%-])"
+)
 PULL_REFERENCE = re.compile(r"\b(?:pull request|pr)\s+#?[1-9][0-9]*\b", re.IGNORECASE)
 CI_PENDING = re.compile(
     r"\b(?:sobald|bis|wenn)\s+(?:die\s+)?(?:ci|checks|pipeline)\s+(?:grün|green|fertig|durch|abgeschlossen)"
     r"|\b(?:ci|checks|pipeline)\s+(?:läuft|laufen|steht\s+aus|pending|in_progress)\b",
     re.IGNORECASE,
 )
+CI_MONITOR_REQUEST = re.compile(r"\b(?:ci(?:-workflow)?|workflow|pr-checks)\s+überwachen\b", re.IGNORECASE)
 
 
 class ClassificationError(ValueError):
@@ -103,7 +106,7 @@ def reviewable_sources(answer: str) -> list[CommandSource]:
 
 def pending_pull_ci(answer: str, sources: list[CommandSource] | None = None, *,
                     truncated: bool = False) -> TaskDecision | None:
-    if not CI_PENDING.search(answer):
+    if not (CI_PENDING.search(answer) or CI_MONITOR_REQUEST.search(answer)):
         return None
     pull_urls = {match[1] + "/checks" for match in PULL_LINK.finditer(answer)}
     if not pull_urls and not PULL_REFERENCE.search(answer):

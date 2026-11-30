@@ -95,3 +95,16 @@ test('active bridge preserves only canonical pull request and checks links',()=>
     el('a',[txt('Parameter')],{href:url+'?token=ignored'})]);
   assert.equal(activeExtract(message([p])), '[PR 8]('+url+') und [Checks]('+url+'/checks) · Parameter');
 });
+
+test('active bridge strips the ChatGPT referral from exact PR and run links',()=>{
+  const {extract: activeExtract}=require('../extension-active/extractor.js');
+  const repo='https://github.com/owner/repo';
+  const pr=repo+'/pull/9';
+  const run=repo+'/actions/runs/123';
+  const referral='?utm_source=chatgpt.com';
+  const p=el('p',[el('a',[txt('PR #9')],{href:pr+referral}),txt(' · '),
+    el('a',[txt(run+referral)],{href:run+referral}),txt(' · '),
+    el('a',[txt('Actions')],{href:repo+'/actions'+referral}),txt(' · '),
+    el('a',[txt('Fremdparameter')],{href:pr+referral+'&token=ignored'})]);
+  assert.equal(activeExtract(message([p])), '[PR #9]('+pr+') · '+run+' · Actions · Fremdparameter');
+});

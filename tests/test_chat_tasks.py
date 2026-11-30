@@ -540,6 +540,24 @@ def test_pr_ci_gate_ignores_inline_metadata_and_does_not_need_ollama(tmp_path, l
     assert result.github_run_url is None and not result.commands
 
 
+@pytest.mark.parametrize("referral", ["", "?utm_source=chatgpt.com"])
+def test_extracts_pull_checks_for_requested_ci_without_using_repository_actions(tmp_path, referral):
+    repo = "https://github.com/acme/heating"
+    answer = (
+        "Pull Request #9 ist erstellt.\n\n"
+        f"[PR #9 – Timeout-Wiederherstellung]({repo}/pull/9{referral})\n\n"
+        f"Bitte den [CI-Workflow überwachen]({repo}/actions{referral}) "
+        "und das Ergebnis mit `grün` oder `rot` melden."
+    )
+    requests = []
+    with client_with_answer(structured("NO_ACTION"), requests) as client:
+        result = ChatTaskClassifier(profile(tmp_path), client).classify(messages(answer))
+    assert not requests
+    assert result.action == "WAIT_GITHUB_ACTIONS" and result.run_resolution == "pull_request"
+    assert result.github_pull_checks_url == repo + "/pull/9/checks"
+    assert result.github_run_url is None
+
+
 def test_inline_terminal_command_is_still_a_candidate(tmp_path):
     decision = structured("REVIEW_COMMAND", commands=["git status"], risk="LOW")
     with client_with_answer(decision, []) as client:
