@@ -9,6 +9,7 @@ import threading
 import time
 from contextlib import closing, contextmanager
 from pathlib import Path
+from time import monotonic
 
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import JSONResponse
@@ -20,6 +21,7 @@ MAX_MESSAGES = 500
 MAX_TEXT = 256_000
 MAX_TOTAL = 2_000_000
 STALE_SECONDS = 90
+STABLE_REPLY_SECONDS = 2.0
 
 
 class ChatMessage(BaseModel):
@@ -37,12 +39,14 @@ class ChatSnapshot(BaseModel):
     messages: list[ChatMessage] = Field(max_length=MAX_MESSAGES)
     completed_message_id: str | None = Field(default=None, max_length=512)
     document_nonce: str | None = Field(default=None, pattern=r"^[a-f0-9-]{36}$")
+    observed_prompt_id: str | None = Field(default=None, min_length=1, max_length=512)
 
 
 class ChatStore:
     def __init__(self, path: Path):
         self.path = path
         self.lock = threading.RLock()
+        self.observed_replies: dict[int, tuple[tuple, float, bool]] = {}
         path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -97,32 +101,62 @@ class ChatStore:
             completion.role != "assistant" or not completion.complete or not completion.text.strip()
         ):
             raise ValueError("invalid_completion")
+        prompt = next((message for message in reversed(snapshot.messages[:-1])
+                       if message.role == "user"), None)
+        if snapshot.observed_prompt_id is not None and (
+            not snapshot.document_nonce or snapshot.generating or snapshot.completed_message_id is not None or
+            completion is None or completion.role != "assistant" or not completion.complete or
+            not completion.text.strip() or prompt is None or not prompt.complete or
+            prompt.message_id != snapshot.observed_prompt_id
+        ):
+            raise ValueError("invalid_observed_reply")
         rows = [
             (snapshot.tab_id, i, m.message_id, m.role, m.text,
              int(m.complete), hashlib.sha256(m.text.encode("utf-8")).hexdigest())
             for i, m in enumerate(snapshot.messages)
         ]
-        with self.lock, self.connect() as db:
-            db.execute("""INSERT INTO chats VALUES (?,?,?,?,?)
-                ON CONFLICT(tab_id) DO UPDATE SET
-                conversation_id=excluded.conversation_id,
-                title=excluded.title,
-                generating=excluded.generating,
-                updated_at=excluded.updated_at""",
-                (snapshot.tab_id, snapshot.conversation_id,
-                 snapshot.title, int(snapshot.generating), time.time()))
-            if snapshot.document_nonce is not None:
-                db.execute("""INSERT INTO chat_tab_documents VALUES (?,?)
-                    ON CONFLICT(tab_id) DO UPDATE SET nonce=excluded.nonce""",
-                    (snapshot.tab_id, snapshot.document_nonce))
+        with self.lock:
+            candidate, stabilized = self.observe_reply(snapshot, rows)
+            with self.connect() as db:
+                db.execute("""INSERT INTO chats VALUES (?,?,?,?,?)
+                    ON CONFLICT(tab_id) DO UPDATE SET
+                    conversation_id=excluded.conversation_id,
+                    title=excluded.title,
+                    generating=excluded.generating,
+                    updated_at=excluded.updated_at""",
+                    (snapshot.tab_id, snapshot.conversation_id,
+                     snapshot.title, int(snapshot.generating), time.time()))
+                if snapshot.document_nonce is not None:
+                    db.execute("""INSERT INTO chat_tab_documents VALUES (?,?)
+                        ON CONFLICT(tab_id) DO UPDATE SET nonce=excluded.nonce""",
+                        (snapshot.tab_id, snapshot.document_nonce))
+                else:
+                    db.execute("DELETE FROM chat_tab_documents WHERE tab_id=?", (snapshot.tab_id,))
+                db.execute("DELETE FROM messages WHERE tab_id=?", (snapshot.tab_id,))
+                db.executemany("INSERT INTO messages VALUES (?,?,?,?,?,?,?)", rows)
+                message_id = snapshot.completed_message_id or (rows[-1][2] if stabilized else None)
+                if message_id is not None:
+                    db.execute("INSERT OR IGNORE INTO chat_completion_inbox VALUES (?,?,?,?,?)",
+                               (snapshot.tab_id, snapshot.conversation_id, message_id, rows[-1][-1], time.time()))
+            if candidate is not None:
+                self.observed_replies[snapshot.tab_id] = candidate
             else:
-                db.execute("DELETE FROM chat_tab_documents WHERE tab_id=?", (snapshot.tab_id,))
-            db.execute("DELETE FROM messages WHERE tab_id=?", (snapshot.tab_id,))
-            db.executemany("INSERT INTO messages VALUES (?,?,?,?,?,?,?)", rows)
-            if snapshot.completed_message_id is not None:
-                db.execute("INSERT OR IGNORE INTO chat_completion_inbox VALUES (?,?,?,?,?)",
-                           (snapshot.tab_id, snapshot.conversation_id,
-                            snapshot.completed_message_id, rows[-1][-1], time.time()))
+                self.observed_replies.pop(snapshot.tab_id, None)
+
+    def observe_reply(self, snapshot: ChatSnapshot, rows: list[tuple]):
+        """Confirm a browser-attested fresh reply over independent snapshots."""
+        if snapshot.observed_prompt_id is None:
+            return None, False
+        prompt = next(row for row in rows if row[2] == snapshot.observed_prompt_id)
+        key = (snapshot.conversation_id, snapshot.document_nonce, prompt[2], prompt[-1],
+               rows[-1][2], rows[-1][-1])
+        previous = self.observed_replies.get(snapshot.tab_id)
+        now = monotonic()
+        if previous is None or previous[0] != key:
+            return (key, now, False), False
+        _, since, admitted = previous
+        stabilized = not admitted and now - since >= STABLE_REPLY_SECONDS
+        return (key, since, admitted or stabilized), stabilized
 
     def completions(self):
         with self.connect() as db:
@@ -150,8 +184,8 @@ class ChatStore:
                 return
             self.remove_tab(db, tab_id)
 
-    @staticmethod
-    def remove_tab(db, tab_id: int):
+    def remove_tab(self, db, tab_id: int):
+        self.observed_replies.pop(tab_id, None)
         db.execute("""UPDATE chat_outbound SET status='FAILED', error='tab_closed_or_changed'
                     WHERE tab_id=? AND status='AWAITING_APPROVAL'""", (tab_id,))
         db.execute("DELETE FROM chat_tab_documents WHERE tab_id=?", (tab_id,))

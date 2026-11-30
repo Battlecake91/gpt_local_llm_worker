@@ -10,6 +10,7 @@
   const TURN = '[data-testid^="conversation-turn-"]';
   const ANSWER_ACTION = 'button[data-testid="copy-turn-action-button"],' +
     'button[data-testid="good-response-turn-action-button"],button[data-testid="bad-response-turn-action-button"]';
+  const STREAMING = '[aria-busy="true"],[data-is-streaming="true"],[data-streaming="true"],.result-streaming';
   const COMPOSER = 'form[data-chatgpt-composer] [contenteditable="true"][role="textbox"],' +
     '#prompt-textarea[contenteditable="true"],[data-testid="composer-rich-text-input"][contenteditable="true"],' +
     'textarea#prompt-textarea';
@@ -32,6 +33,9 @@
   let tailAnchor = "";
   let newPrompt = null;
   let submission = null;
+  let draftInput = null;
+  let cancelledPrompt = null;
+  let fallbackCancelled = false;
   let cancelledId = null;
   let cancelledContent = null;
   const attempted = new Set();
@@ -52,6 +56,9 @@
     tailAnchor = "";
     newPrompt = null;
     submission = null;
+    draftInput = null;
+    cancelledPrompt = null;
+    fallbackCancelled = false;
     cancelledId = null;
     cancelledContent = null;
   }
@@ -89,6 +96,7 @@
   }
 
   const signatureOf = message => message ? message.message_id + "\0" + message.text : "";
+  const promptText = text => text.replace(/\s+/g, " ").trim();
 
   function startObserving(data) {
     resetRoute();
@@ -109,8 +117,19 @@
     const prompt = messages.slice(index + 1).findLast(message => message.role === "user");
     if (!prompt?.stable_id) return;
     newPrompt = signatureOf(prompt);
-    if (submission && !submission.prompt && Date.now() <= submission.expires &&
-        prompt.text.trim() === submission.text) submission.prompt = newPrompt;
+    const now = Date.now();
+    if (!submission?.prompt && draftInput && now <= draftInput.expires &&
+        promptText(prompt.text) === draftInput.text) {
+      // A pasted or typed draft can be submitted through a control we do not
+      // recognize. Require the matching new turn and evidence it left the editor.
+      const composer = visibleComposer();
+      if (composer && !promptText(composerText(composer))) {
+        submission = {prompt:newPrompt};
+        draftInput = null;
+      }
+    }
+    if (submission && !submission.prompt && now <= submission.expires &&
+        promptText(prompt.text) === submission.text) submission.prompt = newPrompt;
   }
 
   function snapshot() {
@@ -137,9 +156,10 @@
       return {role: r, message_id: (sourceId || r + ":" + i).slice(0,512),
         text: text.slice(0,MAX_TEXT), complete: r === "user", stable_id: Boolean(sourceId), turn};
     }).filter(m => m.role && m.text.trim().length);
-    const generating = stopVisible();
     const last = messages.at(-1);
     const finalAssistant = last?.role === "assistant";
+    const generating = Boolean(stopVisible() || (finalAssistant &&
+      (last.turn.matches?.(STREAMING) || last.turn.querySelector?.(STREAMING))));
     const signature = finalAssistant ? signatureOf(last) : "";
     stability = !generating && finalAssistant && signature === lastContent
       ? Math.min(stability + 1, 10) : 0;
@@ -158,7 +178,10 @@
     }
     const pairedPrompt = finalAssistant && messages.findLast(message => message.role === "user");
     const freshPair = Boolean(newPrompt && pairedPrompt && signatureOf(pairedPrompt) === newPrompt);
-    const answerActions = observing && !generating && freshPair && submission?.prompt === newPrompt && last.stable_id &&
+    const observedPrompt = freshPair && last.stable_id &&
+      submission?.prompt === newPrompt &&
+      (!fallbackCancelled || (cancelledPrompt && cancelledPrompt !== newPrompt));
+    const answerActions = observing && !generating && observedPrompt &&
       [...(last.turn.querySelectorAll?.(ANSWER_ACTION) || [])].some(activeButton);
     if (answerActions && !generation) generation = {baseline:lastSettled, cancelled:false};
     if (!generating && generation && (generation.sawStop || generation.cancelled || answerActions)) {
@@ -181,6 +204,7 @@
           tailAnchor = signature;
           newPrompt = null;
           submission = null;
+          draftInput = null;
         }
         generation = null;
       }
@@ -192,7 +216,7 @@
     if (finalAssistant && !generating && (stability >= 2 || marker === signature) && !generation) {
       if (signature !== cancelledContent && last.message_id !== cancelledId) last.complete = true;
       lastSettled = signature;
-      if (observing && !tailAnchor) tailAnchor = signature;
+      if (observing && !newPrompt) tailAnchor = signature;
     } else if (finalAssistant && !generating && !generation) {
       queueSync();
     }
@@ -201,7 +225,9 @@
     return {conversation_id:id,title:document.title.slice(0,200),
       generating,messages:messages.map(({stable_id, turn, ...message}) => message),document_nonce:documentNonce,
       ...(marker === signature && messages.at(-1)?.complete ?
-        {completed_message_id:messages.at(-1).message_id} : {})};
+        {completed_message_id:messages.at(-1).message_id} : {}),
+      ...(observedPrompt && last.complete && !generation && marker !== signature ?
+        {observed_prompt_id:pairedPrompt.message_id} : {})};
   }
 
   async function sync() {
@@ -240,10 +266,14 @@
   }
 
   function rememberSubmission(text) {
-    if (!observing || !text.trim() || stopVisible()) return;
+    const input = promptText(text);
+    if (!observing || !input || stopVisible()) return;
     tailAnchor = signatureOf(snapshot()?.messages.at(-1));
     newPrompt = null;
-    submission = {text:text.trim(), expires:Date.now() + 10000};
+    draftInput = null;
+    fallbackCancelled = false;
+    cancelledPrompt = null;
+    submission = {text:input, expires:Date.now() + 10000};
   }
 
   function userTurns() {
@@ -328,7 +358,8 @@
   }).observe(document.documentElement, {
     subtree:true, childList:true, characterData:true,
     attributes:true, attributeFilter:["data-message-author-role","data-content-search-unit-key",
-      "data-message-id","aria-label","aria-disabled","aria-hidden","disabled","inert","data-testid","class","hidden","style"]
+      "data-message-id","aria-label","aria-disabled","aria-hidden","aria-busy","data-is-streaming","data-streaming",
+      "disabled","inert","data-testid","class","hidden","style"]
   });
   chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     if (msg.type === "ACTIVE_SEND_DRAFT" && sender.id === chrome.runtime.id) {
@@ -345,6 +376,9 @@
         tailAnchor = "";
         newPrompt = null;
         submission = null;
+        draftInput = null;
+        cancelledPrompt = null;
+        fallbackCancelled = false;
       }
       const data = snapshot();
       if (msg.observe === true && data?.conversation_id === msg.conversation_id) startObserving(data);
@@ -356,10 +390,14 @@
     resetRoute();
     if (!event.isTrusted || !observing) return;
     if (event.target.closest?.(STOP)) {
+      snapshot();
       if (!generation) generation = {baseline:lastSettled};
       generation.cancelled = true;
       marker = null;
+      fallbackCancelled = true;
+      cancelledPrompt = newPrompt;
       submission = null;
+      draftInput = null;
       queueSync();
       return;
     }
@@ -374,6 +412,14 @@
         event.metaKey || event.altKey || event.isComposing) return;
     const composer = visibleComposer();
     if (composer?.contains(event.target)) rememberSubmission(composerText(composer));
+  }, true);
+  document.addEventListener?.("input", event => {
+    resetRoute();
+    if (!event.isTrusted || !observing) return;
+    const composer = visibleComposer();
+    if (!composer?.contains(event.target)) return;
+    const text = promptText(composerText(composer));
+    draftInput = text ? {text, expires:Date.now() + 300000} : null;
   }, true);
   window.addEventListener("popstate",queueSync);
   window.addEventListener("hashchange",queueSync);

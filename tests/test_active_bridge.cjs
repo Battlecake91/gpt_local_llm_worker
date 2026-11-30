@@ -35,7 +35,8 @@ function build({generating=false,conversation="abc-123", withComposer=false, ech
   const events={};
   const newUsers=[];
   const composer={...stop,tagName:"TEXTAREA",value:"",isConnected:true,
-    focus:()=>{document.activeElement=composer;},closest:()=>null,getAttribute:()=>null};
+    focus:()=>{document.activeElement=composer;},closest:()=>null,getAttribute:()=>null,
+    contains:node=>node===composer};
   const sendButton={...stop,getAttribute:()=>null,click:()=>{
     clicks++;
     const text=composer.value;
@@ -103,6 +104,10 @@ function build({generating=false,conversation="abc-123", withComposer=false, ech
       composer.value="Nächste Frage";
       events.click({isTrusted:true,target:{closest:selector=>selector.includes("send-button")?sendButton:null}});
       composer.value="";
+    },
+    typePrompt:()=>{
+      composer.value="Nächste\n  Frage";
+      events.input({isTrusted:true,target:composer});
     },
     mutate:()=>mutate(),
     timed:()=>{const next=timers.shift();if(next){now+=next.delay; next.fn();}},
@@ -215,12 +220,45 @@ test("history loaded after the first snapshot remains idle without an observed c
   const h=build();
   h.getSnapshot(true);
   h.newPrompt();
+  h.setGeneration(false,"","turn-4:assistant");
+  h.getSnapshot();
   h.setActions(true);
   h.setGeneration(false,"Weiterer geladener Verlauf","turn-4:assistant");
   h.getSnapshot();
   h.advance();
   h.getSnapshot();
   assert.equal(h.getSnapshot().completed_message_id,undefined);
+  assert.equal(h.getSnapshot().observed_prompt_id,undefined);
+});
+
+test("a consumed typed draft verifies a stable reply without Stop, reply actions or a recognized Send button",()=>{
+  const h=build({withComposer:true});
+  h.getSnapshot(true);
+  h.typePrompt();
+  h.newPrompt();
+  h.setGeneration(false,"","turn-4:assistant");
+  assert.equal(h.getSnapshot().messages.at(-1).role,"user");
+  h.composer.value="";
+  h.setGeneration(false,"Fertige Antwort","turn-4:assistant");
+  assert.equal(h.getSnapshot().observed_prompt_id,undefined);
+  h.getSnapshot();
+  const reply=h.getSnapshot();
+  assert.equal(reply.messages.at(-1).complete,true);
+  assert.equal(reply.completed_message_id,undefined);
+  assert.equal(reply.observed_prompt_id,"turn-3:user");
+});
+
+test("an observed composer submission verifies an identical answer in a new turn without a single-user snapshot",()=>{
+  const h=build({withComposer:true});
+  const old=h.getSnapshot(true).messages.at(-1);
+  h.submit();
+  h.newPrompt();
+  h.setGeneration(false,old.text,"turn-4:assistant");
+  h.getSnapshot();
+  h.getSnapshot();
+  const reply=h.getSnapshot();
+  assert.equal(reply.messages.at(-1).text,old.text);
+  assert.equal(reply.observed_prompt_id,"turn-3:user");
 });
 
 test("reply actions appearing after cancellation cannot turn a partial answer into a completion",()=>{
@@ -240,6 +278,7 @@ test("reply actions appearing after cancellation cannot turn a partial answer in
   h.getSnapshot();
   h.advance();
   assert.equal(h.getSnapshot().completed_message_id,undefined);
+  assert.equal(h.getSnapshot().observed_prompt_id,undefined);
 });
 
 test("a busy transfer retains the marker for retry until the worker accepts it",async()=>{

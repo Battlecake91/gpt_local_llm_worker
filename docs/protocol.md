@@ -61,10 +61,12 @@ Optionales `--ollama-profiles` aktiviert die Erkennung von `bash`, `sh`, `shell`
 
 ## Aktive Chat-Bridge und manuelle Entwürfe
 
-Der separate Loopback-Pfad `/v2` authentifiziert jede Anfrage per Bearer-Token. `POST /v2/snapshot` enthält weiterhin Tab, Konversation, Generierungsstatus und geordnete Nachrichten. Zwei optionale Felder erweitern das Schema.
+Der separate Loopback-Pfad `/v2` authentifiziert jede Anfrage per Bearer-Token. `POST /v2/snapshot` enthält weiterhin Tab, Konversation, Generierungsstatus und geordnete Nachrichten. Die folgenden Angaben zur Herkunft sind optional.
 
 - `document_nonce` bindet einen GUI-Entwurf an das Browserdokument und die Konversation. Sie ändert sich beim Neuladen oder beim Wechsel der Konversation.
-- `completed_message_id` bezeichnet genau den letzten abgeschlossenen Assistentenbeitrag des Snapshots. Ohne diesen beobachteten Marker entsteht kein automatischer Analyseauftrag. Der Worker hält den Marker bei vorübergehend abweichenden Snapshots bis zu 90 Sekunden zurück. Wiederholungen werden über Konversation, Nachrichten-ID und Digest derselben Fassung dedupliziert.
+- `completed_message_id` bezeichnet genau den letzten abgeschlossenen Assistentenbeitrag des Snapshots. Der Worker hält den Marker bei vorübergehend abweichenden Snapshots bis zu 90 Sekunden zurück. Wiederholungen werden über Konversation, Nachrichten-ID und Digest derselben Fassung dedupliziert.
+
+Fehlt `completed_message_id`, kann `observed_prompt_id` die unmittelbar vorausgehende, aktiv beobachtete Benutzernachricht bezeichnen. Der Worker bestätigt diesen Ersatzweg erst bei zwei übereinstimmenden abgeschlossenen Snapshots mit mindestens zwei Sekunden Abstand. Dokument, Konversation, Benutzernachricht und Antwortfassung müssen identisch sein. Ohne einen der beiden Herkunftsnachweise bleiben sichtbare Antworten manuell analysierbar.
 
 Die Ollama-Kategorien sind `NO_ACTION`, `REVIEW_COMMAND`, `WAIT_GITHUB_ACTIONS`, `CONTINUE_REQUIRED`, `USER_INPUT_REQUIRED` und `ERROR`. Der Worker speichert `QUEUED`, `ANALYZING`, `DONE`, `ERROR` und `STALE` separat als Analysezustände. `DONE` bezeichnet eine gespeicherte Analyse. GitHub-Ergebnisse stammen aus der geprüften API-Antwort.
 

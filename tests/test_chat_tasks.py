@@ -329,6 +329,78 @@ def test_legacy_pending_completion_migrates_once_without_changing_old_schema(tmp
     assert ChatStore(path).completions() == []
 
 
+def test_fresh_stable_reply_is_automatically_analyzed_without_a_stop_completion_marker(tmp_path, monkeypatch):
+    now = 0
+    monkeypatch.setattr("worker.chat_sync.monotonic", lambda: now)
+    store = ChatStore(tmp_path / "test.sqlite")
+    command = "Get-CimInstance Win32_ComputerSystem | Select-Object Manufacturer, Model"
+    answer = f"```powershell\n{command}\n```"
+    previous = snapshot(reply=answer)
+    latest = snapshot(reply=answer, suffix="2")
+    active = latest.model_copy(update={"document_nonce": "1" * 36, "observed_prompt_id": "u2",
+        "messages": [previous.messages[0].model_copy(update={"text": "Gib mir einen PowerShell-Befehl."}),
+                     previous.messages[1], latest.messages[0].model_copy(update={"text": "wiederholen"}),
+                     latest.messages[1]],
+    })
+    records = []
+    with client_with_answer({"action": "NO_ACTION", "title": "Fertig", "reason": "Abgeschlossen"}, records) as client:
+        engine = ChatTaskEngine(store, ChatTaskClassifier(profile(tmp_path), client))
+        try:
+            store.put(active)
+            engine.tick()
+            assert engine.ledger.list() == []
+            now = 1
+            store.put(active)
+            engine.tick()
+            assert engine.ledger.list() == []
+            now = 2.1
+            store.put(active)
+            engine.tick()
+            wait_for(lambda: engine.ledger.list()[0]["status"] == "DONE")
+            decision, = engine.ledger.list()
+            assert decision["message_id"] == "a2"
+            assert decision["action"] == "REVIEW_COMMAND"
+            assert decision["commands"][0]["text"] == command
+            now = 5
+            store.put(active)
+            engine.tick()
+            assert len(records) == 1
+            assert store.completions() == []
+        finally:
+            engine.shutdown()
+
+
+def test_observed_reply_requires_matching_user_and_stable_document(tmp_path, monkeypatch):
+    now = 0
+    monkeypatch.setattr("worker.chat_sync.monotonic", lambda: now)
+    store = ChatStore(tmp_path / "test.sqlite")
+    complete = snapshot().model_copy(update={"document_nonce": "1" * 36})
+    for update in ({"observed_prompt_id": "other"}, {"observed_prompt_id": "u1", "document_nonce": None},
+                   {"observed_prompt_id": "u1", "generating": True}):
+        with pytest.raises(ValueError, match="invalid_observed_reply"):
+            store.put(complete.model_copy(update=update))
+    store.put(complete)
+    now = 3
+    store.put(complete)
+    assert store.completions() == []
+    first = complete.model_copy(update={"observed_prompt_id": "u1"})
+    store.put(first)
+    now = 6
+    edited = snapshot(reply="Andere Fassung").model_copy(update={
+        "observed_prompt_id": "u1", "document_nonce": "1" * 36,
+    })
+    store.put(edited)
+    assert store.completions() == []
+    now = 9
+    reloaded = edited.model_copy(update={"document_nonce": "2" * 36})
+    store.put(reloaded)
+    assert store.completions() == []
+    store.put(reloaded.model_copy(update={"observed_prompt_id": None}))
+    now = 12
+    store.put(reloaded)
+    assert store.completions() == []
+
+
 def test_model_failure_is_visible_and_retryable_without_raw_chat_text():
     with tempfile.TemporaryDirectory() as folder:
         root=Path(folder)
@@ -376,6 +448,62 @@ def structured(action, **fields):
     return {"action": action, "title": "Aufgabe", "reason": "Grund",
             "summary": "Ziel der Aufgabe", "required_input": None,
             "suggested_next_step": "Nächster Schritt", "commands": [], "risk": None, **fields}
+
+
+@pytest.mark.parametrize("repeat_request", ["wiederholen", "Wiederhole den PowerShell-Befehl."])
+def test_requested_hardware_command_repeat_remains_reviewable_even_if_model_returns_no_action(tmp_path, repeat_request):
+    command = "Get-CimInstance Win32_ComputerSystem | Select-Object Manufacturer, Model"
+    answer = f"Hier ist der Befehl:\n```powershell\n{command}\n```"
+    context = [{"role": role, "text": text, "complete": True} for role, text in [
+        ("user", "Gib mir einen PowerShell-Befehl zur Hardware-Übersicht."),
+        ("assistant", answer), ("user", repeat_request), ("assistant", answer),
+    ]]
+    records = []
+    with client_with_answer(structured("NO_ACTION", reason="Der Befehl ist unverändert."), records) as client:
+        result = ChatTaskClassifier(profile(tmp_path), client).classify(context)
+    assert result.action == "REVIEW_COMMAND"
+    assert [entry.text for entry in result.commands] == [command]
+    assert result.requires_user_approval
+    payload = json.loads(records[0].content)
+    assert "Identical code" in payload["messages"][0]["content"]
+    user_payload = json.loads(payload["messages"][1]["content"])
+    assert user_payload["preceding_user_request"] == repeat_request
+    assert user_payload["repeated_command_requested"] is True
+
+
+@pytest.mark.parametrize(("initial_request", "repeat_request", "warning", "updated"), [
+    ("Was macht dieser PowerShell-Befehl?", "wiederholen", "", False),
+    ("Gib mir einen PowerShell-Befehl.", "Wiederhole die Erklärung.", "", False),
+    ("Gib mir einen PowerShell-Befehl.", "wiederholen", "Beispiel, nicht ausführen.\n", False),
+    ("Gib mir einen PowerShell-Befehl.", "wiederholen", "", True),
+])
+def test_repetition_guard_excludes_explanations_examples_and_different_code(
+        tmp_path, initial_request, repeat_request, warning, updated):
+    first = "Get-Process"
+    previous = f"{warning}```powershell\n{first}\n```"
+    answer = previous if not updated else previous.replace(first, "Get-Service")
+    context = [{"role": role, "text": text, "complete": True} for role, text in [
+        ("user", initial_request), ("assistant", previous),
+        ("user", repeat_request), ("assistant", answer),
+    ]]
+    with client_with_answer(structured("NO_ACTION"), []) as client:
+        result = ChatTaskClassifier(profile(tmp_path), client).classify(context)
+    assert result.action == "NO_ACTION"
+    assert not result.commands
+
+
+def test_identical_explanation_remains_no_action_if_model_treats_quoted_code_as_a_command(tmp_path):
+    command = "Get-Process"
+    answer = f"Der zitierte Befehl zeigt laufende Prozesse an.\n```powershell\n{command}\n```"
+    context = [{"role": role, "text": text, "complete": True} for role, text in [
+        ("user", "Was bedeutet dieser PowerShell-Befehl?"), ("assistant", answer),
+        ("user", "Wiederhole die Erklärung."), ("assistant", answer),
+    ]]
+    with client_with_answer(structured("REVIEW_COMMAND", commands=[command], risk="LOW"), []) as client:
+        result = ChatTaskClassifier(profile(tmp_path), client).classify(context)
+    assert result.action == "NO_ACTION"
+    assert not result.commands
+    assert not result.requires_user_approval
 
 
 def test_command_analysis_preserves_full_powershell_and_ordered_bash(tmp_path):
