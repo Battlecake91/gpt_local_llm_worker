@@ -15,7 +15,7 @@ from worker.chat_outbound import OutboxError
 from worker.chat_gui_pairing import (
     PairingConfigError, default_config_dir, load_pairing,
 )
-from worker.chat_task_classifier import ChatTaskClassifier
+from worker.chat_task_classifier import ChatTaskClassifier, canonical_pull_checks
 from worker.chat_tasks import ChatTaskEngine, identity
 from worker.github_run_monitor import GitHubMonitorError, GitHubRunMonitor, parse_run_url
 from worker.github_task_links import TaskRunLinks
@@ -490,6 +490,8 @@ def main():
                                            not (task and task["status"] in ("QUEUED", "ANALYZING")))
 
             link = run_links.status(task["task_id"]) if task else None
+            if task and task.get("run_resolution") == "pull_request":
+                link = None
             if link and not link["approved"] and (task["status"] != "DONE" or
                     task["action"] != "WAIT_GITHUB_ACTIONS" or
                     (task.get("run_resolution") and task.get("github_run_url") != link["url"])):
@@ -536,10 +538,13 @@ def main():
             if direct_request:
                 self.analysis_source.setText("Direkter Nutzerauftrag · GitHub-Überwachung automatisch aufgenommen")
             elif task:
-                self.analysis_source.setText(
-                    "Ollama: " + (task["model"] or "nicht angegeben") +
-                    "  |  " + ("Analyse abgeschlossen" if task["status"] == "DONE"
-                               else "Analyse: " + task["status"]))
+                if task.get("run_resolution") == "pull_request":
+                    self.analysis_source.setText("CI-Wartehinweis im Antworttext")
+                else:
+                    self.analysis_source.setText(
+                        "Ollama: " + (task["model"] or "nicht angegeben") +
+                        "  |  " + ("Analyse abgeschlossen" if task["status"] == "DONE"
+                                   else "Analyse: " + task["status"]))
             else:
                 self.analysis_source.setText("")
             self.next_action.setText(step)
@@ -563,6 +568,8 @@ def main():
                 self.proposed_run.setText(state["workflow"])
                 self.approve_run.setText(state["button"])
                 self.approve_run.setVisible(state["can_approve"] and analyze_ok)
+                self.open_run_button.setText("PR-Checks öffnen" if task.get("run_resolution") == "pull_request"
+                                             else "Run auf GitHub öffnen")
                 self.open_run_button.setVisible(bool(state["url"]))
                 details = (
                     f'Task-ID: {task["task_id"]}\n'
@@ -647,6 +654,10 @@ def main():
             if not self.selected_task:
                 return
             link = run_links.get(self.selected_task["task_id"])
+            if self.selected_task.get("run_resolution") == "pull_request":
+                if checks := canonical_pull_checks(self.selected_task.get("github_pull_checks_url")):
+                    QDesktopServices.openUrl(QUrl(checks))
+                return
             if not link:
                 return
             try:

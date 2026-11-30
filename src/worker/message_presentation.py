@@ -24,6 +24,8 @@ def message_status(message: dict, task: dict | None, run_link: dict | None, *, g
             "CONTINUE_REQUIRED": "Fortsetzung möglich",
             "REVIEW_COMMAND": "Befehl zur Prüfung",
         }.get(task["action"], "Analysiert")
+    if task.get("run_resolution") == "pull_request":
+        return "PR-Checks abwarten"
     if run_link is None:
         return "GitHub-Run nicht zugeordnet"
     if not run_link["approved"]:

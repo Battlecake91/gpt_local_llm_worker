@@ -45,7 +45,7 @@
     if (!nodes(element).length) body = element.innerText ?? element.textContent ?? '';
     if (tag === 'A') {
       const href = element.getAttribute?.('href') || '';
-      if (/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/actions\/runs\/[1-9][0-9]{0,18}\/?$/.test(href))
+      if (/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/(?:actions\/runs\/[1-9][0-9]{0,18}|pull\/[1-9][0-9]{0,18}(?:\/checks)?)\/?$/.test(href))
         return body === href ? href : '[' + body + '](' + href + ')';
     }
     if (tag === 'CODE') return `\`${body}\``;

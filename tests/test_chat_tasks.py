@@ -521,6 +521,48 @@ def structured(action, **fields):
             "suggested_next_step": "Nächster Schritt", "commands": [], "risk": None, **fields}
 
 
+@pytest.mark.parametrize("linked", [False, True])
+def test_pr_ci_gate_ignores_inline_metadata_and_does_not_need_ollama(tmp_path, linked):
+    checks = "https://github.com/acme/heating/pull/8/checks"
+    pr = f"[Pull Request #8 – CI-Status]({checks})" if linked else "Pull Request #8 – CI-Status"
+    answer = (
+        "Die Tests prüfen, dass `ManuellAktiv=false` ausbleibt.\n"
+        f"CI-Prüfung\n{pr}\nCommit `cfd37bf2b0e7da154af63bd12d41aa5529b06b4b`\n"
+        "Geändert wurden `Heizung_Kaskade.js` und `test_bathroom_cascade_manual.js`.\n"
+        "Sobald die CI grün ist, müssen wir das Kaskadenskript aktualisieren."
+    )
+    requests = []
+    with client_with_answer(structured("REVIEW_COMMAND"), requests) as client:
+        result = ChatTaskClassifier(profile(tmp_path), client).classify(messages(answer))
+    assert not requests
+    assert result.action == "WAIT_GITHUB_ACTIONS" and result.run_resolution == "pull_request"
+    assert result.github_pull_checks_url == (checks if linked else None)
+    assert result.github_run_url is None and not result.commands
+
+
+def test_inline_terminal_command_is_still_a_candidate(tmp_path):
+    decision = structured("REVIEW_COMMAND", commands=["git status"], risk="LOW")
+    with client_with_answer(decision, []) as client:
+        result = ChatTaskClassifier(profile(tmp_path), client).classify(messages(
+            "Prüfe mit `git status` die Datei `test_bathroom_cascade_manual.js`."))
+    assert [command.text for command in result.commands] == ["git status"]
+
+
+def test_latest_saved_pr_review_is_corrected_without_reanalysis(tmp_path):
+    store = ChatStore(tmp_path / "saved.sqlite")
+    store.put(snapshot(reply="Pull Request #8 – CI-Status\nSobald die CI grün ist, geht es weiter."))
+    ledger = TaskLedger(store)
+    msg = store.messages(19)[-1]
+    task_id = identity("chat-123", msg)
+    assert ledger.begin(19, "chat-123", msg)
+    ledger.update(task_id, "DONE", TaskDecision("REVIEW_COMMAND", "Befehl prüfen", "Alter Stand", "", False))
+    assert ledger.pending_user_actions()
+    ledger.repair_current_ci_reviews()
+    task, = ledger.list()
+    assert task["task_id"] == task_id and task["action"] == "WAIT_GITHUB_ACTIONS"
+    assert not ledger.pending_user_actions()
+
+
 def test_command_indices_reference_full_original_blocks_in_message_order(tmp_path):
     decision = structured("REVIEW_COMMAND", command_indices=[2, 1], risk="LOW")
     del decision["commands"]

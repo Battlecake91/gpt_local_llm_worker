@@ -51,6 +51,18 @@ EXPLANATORY = re.compile(
     r"\b(?:nicht ausführen|do not (?:run|execute)|als beispiel|hypothetisch|hypothetical)\b",
     re.IGNORECASE,
 )
+INLINE_TERMINAL = re.compile(
+    r"^(?:git|gh|npm|pnpm|node|python(?:3|\.exe)?|py|docker|kubectl|curl|wget|sudo|rm|"
+    r"systemctl|zfs|zpool|pip|pytest|ls|cat|grep|rg)\s+\S", re.IGNORECASE,
+)
+PULL_URL = r"https://github\.com/[A-Za-z0-9_-][A-Za-z0-9_.-]*/[A-Za-z0-9_-][A-Za-z0-9_.-]*/pull/[1-9][0-9]{0,18}"
+PULL_LINK = re.compile(rf"(?<![\w/@.=%-])({PULL_URL})(?:/checks)?/?(?![\w/?#&@.=%-])")
+PULL_REFERENCE = re.compile(r"\b(?:pull request|pr)\s+#?[1-9][0-9]*\b", re.IGNORECASE)
+CI_PENDING = re.compile(
+    r"\b(?:sobald|bis|wenn)\s+(?:die\s+)?(?:ci|checks|pipeline)\s+(?:grün|green|fertig|durch|abgeschlossen)"
+    r"|\b(?:ci|checks|pipeline)\s+(?:läuft|laufen|steht\s+aus|pending|in_progress)\b",
+    re.IGNORECASE,
+)
 
 
 class ClassificationError(ValueError):
@@ -73,6 +85,42 @@ class TaskDecision:
     requires_user_approval: bool = False
     run_resolution: str | None = None
     required_input_kind: str | None = None
+    github_pull_checks_url: str | None = None
+
+
+def canonical_pull_checks(url: str | None) -> str | None:
+    if isinstance(url, str) and (match := PULL_LINK.fullmatch(url)):
+        return match[1] + "/checks"
+    return None
+
+
+def reviewable_sources(answer: str) -> list[CommandSource]:
+    return [
+        source for source in command_sources(answer)
+        if not source.in_prose or review(source, None).shell != "unknown" or INLINE_TERMINAL.match(source.text)
+    ]
+
+
+def pending_pull_ci(answer: str, sources: list[CommandSource] | None = None, *,
+                    truncated: bool = False) -> TaskDecision | None:
+    if not CI_PENDING.search(answer):
+        return None
+    pull_urls = {match[1] + "/checks" for match in PULL_LINK.finditer(answer)}
+    if not pull_urls and not PULL_REFERENCE.search(answer):
+        return None
+    if sources is None:
+        sources = reviewable_sources(answer)
+    if sources:
+        return None
+    runs = extract_run_urls(answer)
+    if len(runs) == 1:
+        return TaskDecision("WAIT_GITHUB_ACTIONS", "CI abwarten",
+                            "Die weitere Arbeit hängt vom Abschluss der CI ab.", "", truncated,
+                            github_run_url=runs[0], requires_user_approval=True, run_resolution="unique")
+    checks = next(iter(pull_urls)) if len(pull_urls) == 1 else None
+    return TaskDecision("WAIT_GITHUB_ACTIONS", "PR-Checks abwarten",
+                        "Die Antwort knüpft den nächsten Schritt an das CI-Ergebnis des Pull Requests.",
+                        "", truncated, run_resolution="pull_request", github_pull_checks_url=checks)
 
 
 def assemble_context(messages: list[dict]) -> tuple[list[dict], bool]:
@@ -156,7 +204,9 @@ class ChatTaskClassifier:
     def classify(self, messages: list[dict]) -> TaskDecision:
         context, truncated = assemble_context(messages)
         answer = context[-1]["text"]
-        sources = command_sources(answer)[:64]
+        sources = reviewable_sources(answer)[:64]
+        if pending := pending_pull_ci(answer, sources, truncated=truncated):
+            return pending
         preceding = next((turn["text"] for turn in reversed(context[:-1])
                           if turn["role"] == "user"), "")
         repeated = repeated_command_sources(context, sources)
@@ -233,7 +283,9 @@ class ChatTaskClassifier:
             "runnable command as a practical answer to the user's request for "
             "a command, even if the reply never explicitly says 'execute it'. "
             "This applies to PowerShell, Bash, CMD, and other terminal commands, "
-            "including safe read-only diagnostics. Treat REVIEW_COMMAND as a "
+            "including safe read-only diagnostics. "
+            "Commit hashes, filenames, and code identifiers are not commands by themselves. "
+            "Treat REVIEW_COMMAND as a "
             "reviewable suggestion only, NOT permission to execute anything. "
             "A requested repeat is also REVIEW_COMMAND: if the user says 'wiederholen' "
             "after requesting a PowerShell command for a hardware overview, and the "

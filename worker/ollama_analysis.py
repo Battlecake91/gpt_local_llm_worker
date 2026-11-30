@@ -57,6 +57,7 @@ class CommandSource:
     text: str
     shell: str
     offset: int
+    in_prose: bool = False
 
 
 def command_sources(text: str, *, legacy: bool = False) -> list[CommandSource]:
@@ -70,9 +71,9 @@ def command_sources(text: str, *, legacy: bool = False) -> list[CommandSource]:
             sources.append(CommandSource(prompt[1].rstrip(" \t"), "shell", offset + prompt.start()))
         if not legacy:
             for inline in re.finditer(r"(?<!\x60)\x60([^\x60\r\n]+)\x60(?!\x60)", prose):
-                sources.append(CommandSource(inline[1], "unknown", offset + inline.start()))
+                sources.append(CommandSource(inline[1], "unknown", offset + inline.start(), in_prose=True))
             for line in BARE_COMMAND.finditer(prose):
-                sources.append(CommandSource(line[1], "unknown", offset + line.start()))
+                sources.append(CommandSource(line[1], "unknown", offset + line.start(), in_prose=True))
         if fence is None:
             break
         language = fence["language"].lower()

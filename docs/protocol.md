@@ -90,3 +90,5 @@ Ein verkürzter Folgeauftrag kann als `direct_follow_up` gespeichert werden. Erf
 
 Ein kombinierter Nutzerauftrag zur Erstellung und Überwachung einer CI kann den neu belegten Run direkt aufnehmen. Die Kurzantwort wird erst aus dem bestätigten Abschluss der GitHub-API abgeleitet. Eine Ergebnisprognose aus der Assistentenantwort ist dafür unwirksam.
 
+Bridge 0.2.6 erhält zusätzlich belegte GitHub-Links auf Pull Requests und deren Checks. Bei einem CI-Wartehinweis ohne ausführbaren Befehl zeigt die GUI den PR-Wartezustand und öffnet die belegte Checks-Seite. Die Freigabe für die Überwachung eines einzelnen Runs setzt weiterhin dessen eindeutige Run-URL voraus.
+

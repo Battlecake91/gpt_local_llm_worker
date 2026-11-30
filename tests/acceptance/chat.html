@@ -37,6 +37,17 @@
       return pre;
     }
     const scenario = document.body.dataset.scenario;
+    if (scenario === "ci-pr") {
+      const paragraph = document.createElement("p");
+      paragraph.className = "markdown";
+      const link = document.createElement("a");
+      link.href = "https://github.com/acme/worker-fixture/pull/8/checks";
+      link.textContent = "Pull Request #8 – CI-Status";
+      const metadata = document.createElement("code");
+      metadata.textContent = "ManuellAktiv=false";
+      paragraph.append(link, " · ", metadata, ". Sobald die CI grün ist, geht es weiter.");
+      return paragraph;
+    }
     if (scenario === "ci" || scenario === "ci-new") {
       const paragraph = document.createElement("p");
       paragraph.className = "markdown";

@@ -26,6 +26,17 @@ def test_no_task_is_informative_without_fake_success():
     assert not state["can_approve"]
 
 
+def test_pr_checks_have_an_open_link_without_run_approval():
+    state = task_view(task(run_resolution="pull_request",
+                           github_pull_checks_url="https://github.com/acme/heating/pull/8"), None)
+    assert state["headline"] == "PR-Checks abwarten"
+    assert state["url"] == "https://github.com/acme/heating/pull/8/checks"
+    assert not state["can_approve"]
+    assert task_view(task(run_resolution="pull_request"), link(True, "completed", "success"))["headline"] == (
+        "PR-Checks abwarten"
+    )
+
+
 def test_done_classification_does_not_mean_success():
     state = task_view(task(), None)
     assert state["headline"] == "GitHub-Workflow erkannt"

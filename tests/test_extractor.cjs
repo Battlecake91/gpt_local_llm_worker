@@ -86,3 +86,12 @@ test('active bridge preserves a GitHub Actions Markdown link from a rendered anc
     el('a',[txt('anderer Link')],{href:'https://example.org/private'})]);
   assert.equal(activeExtract(message([p])), '[Workflow]('+url+') und anderer Link');
 });
+
+test('active bridge preserves only canonical pull request and checks links',()=>{
+  const {extract: activeExtract}=require('../extension-active/extractor.js');
+  const url='https://github.com/owner/repo/pull/8';
+  const p=el('p',[el('a',[txt('PR 8')],{href:url}),txt(' und '),
+    el('a',[txt('Checks')],{href:url+'/checks'}),txt(' · '),
+    el('a',[txt('Parameter')],{href:url+'?token=ignored'})]);
+  assert.equal(activeExtract(message([p])), '[PR 8]('+url+') und [Checks]('+url+'/checks) · Parameter');
+});

@@ -193,6 +193,9 @@ class ChatOutbox:
             return None
         task_id, action, details = task
         if action == "WAIT_GITHUB_ACTIONS":
+            resolution = json.loads(details).get("run_resolution")
+            if resolution == "pull_request":
+                return None
             run = db.execute("""SELECT l.url,r.conclusion,r.run_attempt FROM task_github_runs l
                 JOIN watched_github_runs r USING(url)
                 WHERE l.task_id=? AND l.conversation_id=? AND l.approved=1
@@ -200,7 +203,7 @@ class ChatOutbox:
                 (task_id, conversation_id)).fetchone()
             if run:
                 key = "ci:" + run[0]
-                if json.loads(details).get("run_resolution") == "direct_follow_up":
+                if resolution == "direct_follow_up":
                     key += f"#request:{task_id}"
                 elif run[2] > 1:
                     key += f"#{run[2]}"

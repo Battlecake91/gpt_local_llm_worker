@@ -5,6 +5,8 @@ state can report a completed workflow. No network operations in this module.
 """
 from __future__ import annotations
 
+from worker.chat_task_classifier import canonical_pull_checks
+
 
 ACTION_LABELS = {
     "WAIT_GITHUB_ACTIONS": "GitHub-Workflow",
@@ -69,6 +71,13 @@ def task_view(task: dict | None, link: dict | None) -> dict:
         return result
 
     result["headline"] = "GitHub-Workflow erkannt"
+    if task.get("run_resolution") == "pull_request":
+        checks = canonical_pull_checks(task.get("github_pull_checks_url"))
+        result["headline"] = "PR-Checks abwarten"
+        result["workflow"] = checks or "Pull Request erwähnt · Run-Link fehlt"
+        result["next_step"] = "PR-Checks prüfen." if checks else "PR-Checks in der ChatGPT-Antwort prüfen."
+        result["url"] = checks
+        return result
     if not link:
         result["workflow"] = ("Mehrere mögliche GitHub-Runs" if task.get("run_resolution") == "ambiguous"
                               else "Kein belegbarer GitHub-Run zugeordnet")

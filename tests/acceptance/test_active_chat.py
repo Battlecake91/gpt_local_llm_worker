@@ -329,3 +329,16 @@ def test_original_multiline_command_reaches_review_without_sending(chat):
     assert command["text"] == "Get-CimInstance Win32_ComputerSystem\nGet-CimInstance Win32_OperatingSystem"
     assert chat.store.outbox.ready_reply(task["tab_id"], CHAT) is None
     playwright.expect(chat.page.locator('[data-message-author-role="user"]')).to_have_count(2)
+
+
+@pytest.mark.parametrize("chat", ["ci-pr"], indirect=True)
+def test_pr_checks_remain_a_ci_wait_with_no_command_or_inferred_run(chat):
+    chat.store.outbox.set_auto(CHAT, True)
+    chat.submit("Was ist der nächste Schritt?")
+    task = chat.wait_for(lambda: chat.task("WAIT_GITHUB_ACTIONS"), "PR-Checks erkannt")
+    assert task["github_pull_checks_url"] == "https://github.com/acme/worker-fixture/pull/8/checks"
+    assert not task["commands"] and not task["github_run_url"]
+    assert chat.links.get(task["task_id"]) is None
+    assert not chat.tasks.ledger.pending_user_actions()
+    assert chat.store.outbox.ready_reply(task["tab_id"], CHAT) is None
+    assert not chat.github_requests and not chat.ollama_requests
