@@ -2,11 +2,11 @@
 from __future__ import annotations
 
 
-def message_status(message: dict, task: dict | None, run_link: dict | None) -> str:
+def message_status(message: dict, task: dict | None, run_link: dict | None, *, generating: bool = True) -> str:
     if message["role"] == "user":
         return "Deine Nachricht"
     if not message["complete"]:
-        return "Antwort wird geschrieben"
+        return "Antwort wird geschrieben" if generating else "Abschluss unbestätigt"
     if task is None:
         return "Nicht analysiert"
     if task["status"] == "ERROR":

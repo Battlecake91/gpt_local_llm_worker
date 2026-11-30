@@ -63,11 +63,15 @@ class ChatStore:
                 sha256 TEXT NOT NULL,
                 PRIMARY KEY(tab_id, ordinal)
             )""")
-            db.execute("""CREATE TABLE IF NOT EXISTS chat_completions (
+            db.execute("""CREATE TABLE IF NOT EXISTS chat_completion_inbox (
                 tab_id INTEGER NOT NULL, conversation_id TEXT NOT NULL,
-                message_id TEXT NOT NULL, sha256 TEXT NOT NULL,
+                message_id TEXT NOT NULL, sha256 TEXT NOT NULL, received_at REAL NOT NULL,
                 PRIMARY KEY(tab_id, conversation_id, message_id, sha256)
             )""")
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='chat_completions'").fetchone():
+                db.execute("""INSERT OR IGNORE INTO chat_completion_inbox
+                    SELECT tab_id,conversation_id,message_id,sha256,? FROM chat_completions""", (time.time(),))
+                db.execute("DELETE FROM chat_completions")
             db.execute("""CREATE TABLE IF NOT EXISTS chat_tab_documents (
                 tab_id INTEGER PRIMARY KEY, nonce TEXT NOT NULL
             )""")
@@ -116,17 +120,25 @@ class ChatStore:
             db.execute("DELETE FROM messages WHERE tab_id=?", (snapshot.tab_id,))
             db.executemany("INSERT INTO messages VALUES (?,?,?,?,?,?,?)", rows)
             if snapshot.completed_message_id is not None:
-                db.execute("INSERT OR IGNORE INTO chat_completions VALUES (?,?,?,?)",
+                db.execute("INSERT OR IGNORE INTO chat_completion_inbox VALUES (?,?,?,?,?)",
                            (snapshot.tab_id, snapshot.conversation_id,
-                            snapshot.completed_message_id, rows[-1][-1]))
+                            snapshot.completed_message_id, rows[-1][-1], time.time()))
 
     def completions(self):
         with self.connect() as db:
-            return db.execute("SELECT * FROM chat_completions ORDER BY rowid LIMIT 100").fetchall()
+            cutoff = time.time() - STALE_SECONDS
+            db.execute("DELETE FROM chat_completion_inbox WHERE received_at<?", (cutoff,))
+            return db.execute("""SELECT event.tab_id,event.conversation_id,event.message_id,event.sha256
+                FROM chat_completion_inbox event
+                JOIN chats c ON c.tab_id=event.tab_id AND c.conversation_id=event.conversation_id
+                JOIN messages m ON m.tab_id=event.tab_id AND m.message_id=event.message_id
+                  AND m.sha256=event.sha256
+                WHERE m.role='assistant' AND m.complete=1 AND c.updated_at>=?
+                ORDER BY event.rowid LIMIT 100""", (cutoff,)).fetchall()
 
     def acknowledge_completion(self, event):
         with self.connect() as db:
-            db.execute("""DELETE FROM chat_completions WHERE tab_id=? AND conversation_id=?
+            db.execute("""DELETE FROM chat_completion_inbox WHERE tab_id=? AND conversation_id=?
                        AND message_id=? AND sha256=?""", event)
 
     def remove(self, tab_id: int, conversation_id: str | None = None):
@@ -143,6 +155,7 @@ class ChatStore:
         db.execute("""UPDATE chat_outbound SET status='FAILED', error='tab_closed_or_changed'
                     WHERE tab_id=? AND status='AWAITING_APPROVAL'""", (tab_id,))
         db.execute("DELETE FROM chat_tab_documents WHERE tab_id=?", (tab_id,))
+        db.execute("DELETE FROM chat_completion_inbox WHERE tab_id=?", (tab_id,))
         db.execute("DELETE FROM messages WHERE tab_id=?", (tab_id,))
         db.execute("DELETE FROM chats WHERE tab_id=?", (tab_id,))
 

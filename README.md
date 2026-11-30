@@ -268,4 +268,6 @@ Der Branch `feature/structured-chat-actions-20261130` erweitert die dreispaltige
 
 Die Abschluss- und Versandprüfung verwenden ChatGPT-DOM-Signale. Die lokale Bestätigung bedeutet, dass ein neuer passender Beitrag im Ziel-Chat sichtbar wurde. Hinweise erscheinen je nach Systemtray auch in der Statusleiste. Die Run-Übersicht zeigt gespeicherte Ergebnisse samt Link zur GitHub-Seite.
 
+Wenn eine fertige Antwort weiterhin **Noch keine Analyse** zeigt, in Brave **Jetzt synchronisieren** und anschließend in Qt **Ausgewählte ChatGPT-Antwort analysieren** wählen. Für die verbesserte automatische Erkennung auf `fix/active-chat-completion-20261130` wechseln, die Erweiterung in Version 0.2.1 und den ChatGPT-Tab neu laden und den Chat wieder aktivieren. Bereits verpasste Abschlüsse lassen sich manuell nachholen. Zum Rollback auf `feature/structured-chat-actions-20261130` wechseln und Erweiterung und GUI neu laden.
+
 Zum Rollback die GUI schließen, die Erweiterung deaktivieren, auf `feature/gui-readability-polish-20261129` wechseln, `extension-active/` neu laden und die GUI wieder starten. Neue Outbox-Datensätze bleiben in SQLite für diese Version gespeichert. Einen offenen Entwurf bei Bedarf vor dem Wechsel verwerfen.

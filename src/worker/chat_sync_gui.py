@@ -431,7 +431,7 @@ def main():
                     task_id = identity(chat["conversation_id"], m)
                     linked_task = by_id.get(task_id)
                 link = run_links.status(linked_task["task_id"]) if linked_task else None
-                state = message_status(m, linked_task, link)
+                state = message_status(m, linked_task, link, generating=bool(chat and chat["generating"]))
                 label = f'#{m["ordinal"] + 1}  {role}  |  {state}\n{preview}'
                 item = self.message_list.item(i)
                 if item.text() != label:
@@ -487,13 +487,13 @@ def main():
                     "Benutzernachricht", "Benutzernachrichten werden nicht als Arbeitsauftrag klassifiziert.",
                     "Wähle eine ChatGPT-Antwort, um deren Analyse zu sehen.")
             elif not message["complete"]:
-                headline, explanation, step = (
-                    "ChatGPT schreibt noch", "Unvollständige Antworten werden nicht analysiert.",
-                    "Auf Abschluss der Antwort warten.")
+                headline = "ChatGPT schreibt noch" if chat["generating"] else "Antwortabschluss noch nicht bestätigt"
+                explanation = "Die Analyse beginnt, sobald Brave den Abschluss bestätigt."
+                step = "Wenn ChatGPT bereits fertig ist, im Brave-Popup „Jetzt synchronisieren“ wählen."
             elif not task:
                 headline, explanation, step = (
                     "Noch keine Analyse für diese Antwort",
-                    "Ältere Antworten werden nicht rückwirkend automatisch analysiert.",
+                    "Für diese Antwort wurde noch kein automatischer Analyseauftrag empfangen.",
                     "Die ausgewählte Antwort kann manuell analysiert werden.")
             else:
                 state = task_view(task, link)

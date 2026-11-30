@@ -209,7 +209,7 @@ chrome.runtime.onMessage.addListener((msg,sender,reply)=>{
       const tabId=sender.tab.id, active=await enabled();
       if (active[tabId]!==msg.snapshot?.conversation_id ||
           active[tabId]!==parseChat(sender.tab.url)) return {ok:false,error:"disabled"};
-      if (inFlight.has(tabId)) return {ok:true,status:"busy"};
+      if (inFlight.has(tabId)) return {ok:true,status:"busy",observe:true};
       inFlight.add(tabId);
       try {
         await selectedChatTab(tabId,active[tabId]);
@@ -217,11 +217,12 @@ chrome.runtime.onMessage.addListener((msg,sender,reply)=>{
         if (!Array.isArray(data.messages)) return {ok:false,error:"invalid_snapshot"};
         await api("/v2/snapshot","POST",{...data,tab_id:tabId});
         setSync(tabId,"synced",null,data.messages.length);
-        return {ok:true};
+        return {ok:true,observe:(await enabled())[tabId]===data.conversation_id};
       } catch(e) {
         setSync(tabId,"transfer_error",String(e.message||e).slice(0,150),
           msg.snapshot?.messages?.length||0);
-        throw e;
+        return {ok:false,error:String(e.message||e),
+          observe:(await enabled())[tabId]===msg.snapshot?.conversation_id};
       } finally {inFlight.delete(tabId);}
     }
     if (sender.url !== chrome.runtime.getURL("popup.html"))

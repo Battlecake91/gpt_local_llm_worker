@@ -293,6 +293,42 @@ def test_incomplete_and_generating_snapshots_never_enqueue():
                 engine.shutdown()
 
 
+def test_completion_survives_an_intermediate_snapshot_of_the_same_answer(tmp_path):
+    store = ChatStore(tmp_path / "test.sqlite")
+    reply = "Die Analyse ist abgeschlossen."
+    store.put(snapshot(reply=reply, observed=True))
+    store.put(snapshot(reply=reply, complete=False))
+    records = []
+    with client_with_answer({"action": "NO_ACTION", "title": "Fertig", "reason": "Abgeschlossen"}, records) as client:
+        engine = ChatTaskEngine(store, ChatTaskClassifier(profile(tmp_path), client))
+        try:
+            engine.tick()
+            assert engine.ledger.list() == []
+            store.put(snapshot(reply=reply))
+            engine.tick()
+            wait_for(lambda: engine.ledger.list()[0]["status"] == "DONE")
+            engine.tick()
+            assert len(records) == 1
+        finally:
+            engine.shutdown()
+
+
+def test_legacy_pending_completion_migrates_once_without_changing_old_schema(tmp_path):
+    path = tmp_path / "test.sqlite"
+    store = ChatStore(path)
+    store.put(snapshot())
+    message = store.messages(19)[-1]
+    event = (19, "chat-123", message["message_id"], message["sha256"])
+    with store.connect() as db:
+        db.execute("""CREATE TABLE chat_completions (tab_id INTEGER, conversation_id TEXT,
+            message_id TEXT, sha256 TEXT, PRIMARY KEY(tab_id,conversation_id,message_id,sha256))""")
+        db.execute("INSERT INTO chat_completions VALUES (?,?,?,?)", event)
+    reopened = ChatStore(path)
+    assert reopened.completions() == [event]
+    reopened.acknowledge_completion(event)
+    assert ChatStore(path).completions() == []
+
+
 def test_model_failure_is_visible_and_retryable_without_raw_chat_text():
     with tempfile.TemporaryDirectory() as folder:
         root=Path(folder)

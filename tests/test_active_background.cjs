@@ -171,6 +171,20 @@ test("nonactive chat can never trigger content script injection",async()=>{
   assert.equal(h.injections.length,0);
 });
 
+test("a reloaded top-frame sync resumes observation only for an opted-in conversation",async()=>{
+  const h=setup();
+  h.store.session.activeTabs={22:"chat-222"};
+  const snapshot={conversation_id:"chat-222",messages:[]};
+  const tab=h.tabs[1];
+  const untrusted=await h.invoke({type:"ACTIVE_CHAT_SNAPSHOT",snapshot},{tab,frameId:3});
+  assert.equal(untrusted.observe,undefined);
+  const trusted=await h.invoke({type:"ACTIVE_CHAT_SNAPSHOT",snapshot},{tab,frameId:0});
+  assert.equal(trusted.observe,true);
+  const disabled=await h.invoke({type:"ACTIVE_CHAT_SNAPSHOT",
+    snapshot:{...snapshot,conversation_id:"chat-333"}},{tab:h.tabs[2],frameId:0});
+  assert.equal(disabled.observe,undefined);
+});
+
 const nonce="1".repeat(36);
 const draft={job_id:"2".repeat(32),document_nonce:nonce,text:"Manueller Entwurf"};
 const route={tab_id:22,conversation_id:"chat-222"};

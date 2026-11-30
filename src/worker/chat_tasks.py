@@ -182,14 +182,15 @@ class ChatTaskEngine:
         """GUI timer calls this; inference runs strictly on a different thread."""
         if not self.auto_enabled:
             return
-        for event in self.store.completions():
-            tab_id, conversation_id, message_id, sha256 = event
-            self.enqueue(tab_id, conversation_id=conversation_id, message_key=(message_id, sha256))
-            self.store.acknowledge_completion(event)
+        with self.store.lock:
+            for event in self.store.completions():
+                tab_id, conversation_id, message_id, sha256 = event
+                self.enqueue(tab_id, conversation_id=conversation_id, message_key=(message_id, sha256))
+                self.store.acknowledge_completion(event)
 
     def _still_current(self, tab_id: int, conversation_id: str, task_id: str) -> bool:
         messages = self.store.messages(tab_id, conversation_id=conversation_id, online=True)
-        return any(msg["role"] == "assistant" and msg["complete"] and
+        return any(msg["role"] == "assistant" and
                    identity(conversation_id, msg) == task_id for msg in messages)
 
     def _run(self):
