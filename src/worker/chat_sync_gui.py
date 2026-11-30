@@ -483,7 +483,7 @@ def main():
                     self.messages.setPlainText(message["text"])
             analyze_ok = bool(chat and message and chat["online"] and not chat["generating"]
                               and message["role"] == "assistant" and message["complete"])
-            direct_request = bool(task and task.get("run_resolution") == "direct_request")
+            direct_request = bool(task and task.get("run_resolution") in {"direct_request", "direct_follow_up"})
             self.analyze_button.setVisible(analyze_ok and not direct_request)
             self.analyze_button.setEnabled(analyze_ok and
                                            not (task and task["status"] in ("QUEUED", "ANALYZING")))

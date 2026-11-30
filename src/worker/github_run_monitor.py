@@ -214,7 +214,7 @@ class GitHubRunMonitor:
 
     @staticmethod
     def enroll(db, url: str, *, restart_inactive: bool = False, retry_error: bool = False,
-               rerun: bool = False, refresh_legacy: bool = False):
+               rerun: bool = False, refresh_completed: bool = False):
         db.execute("""INSERT OR IGNORE INTO watched_github_runs
                     (url,status,name) VALUES (?, 'PENDING', '')""", (url,))
         if rerun:
@@ -223,9 +223,9 @@ class GitHubRunMonitor:
                 minimum_attempt=max(2,run_attempt+1),rerun_deadline=?
                 WHERE url=? AND active=0 AND status IN ('completed','ERROR')""",
                 (time.time() + 300, url))
-        elif refresh_legacy:
+        elif refresh_completed:
             db.execute("""UPDATE watched_github_runs SET active=1,status='PENDING',conclusion=NULL,next_check=0
-                WHERE url=? AND active=0 AND status='completed' AND run_attempt=0""", (url,))
+                WHERE url=? AND active=0 AND status='completed'""", (url,))
         if restart_inactive or retry_error:
             db.execute("""UPDATE watched_github_runs SET active=1, status='PENDING',
                 next_check=0, error='', failures=0, error_notified=0,minimum_attempt=0,rerun_deadline=0
@@ -308,11 +308,13 @@ class GitHubRunMonitor:
             with self.lock, self.store.connect() as db:
                 db.execute("""UPDATE watched_github_runs SET status=?,
                     conclusion=?, name=?, error='', checked_at=?, next_check=?,
-                    active=?, failures=0,run_attempt=?,minimum_attempt=0,rerun_deadline=0
+                    active=?, failures=0,
+                    notified=CASE WHEN ?>max(run_attempt,1) THEN 0 ELSE notified END,
+                    run_attempt=?,minimum_attempt=0,rerun_deadline=0
                     WHERE url=? AND active=1""",
                     (result["status"], result["conclusion"], result["name"],
                      time.time(), time.time()+self.interval,
-                     0 if finished else 1, result["run_attempt"], url))
+                     0 if finished else 1, result["run_attempt"], result["run_attempt"], url))
 
     def _loop(self):
         while not self.stop_event.is_set():

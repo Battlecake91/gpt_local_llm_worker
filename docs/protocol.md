@@ -84,3 +84,5 @@ Bridge 0.2.4 fragt per authentifiziertem `POST /v2/outbound/{tab_id}/{conversati
 
 Bridge 0.2.5 berücksichtigt auch lokalisierte Composer-Sendeknöpfe und einen eindeutig erkannten Submit-Knopf außerhalb des Eingabeformulars. Ein erneuter Klick in Qt kann nach `send_unavailable` einen neuen Claim anfordern, weil Brave bei diesem Status keinen Sendeklick ausgeführt hat. CI-Antworten sind je ermitteltem GitHub-`run_attempt` eindeutig.
 
+Ein verkürzter Folgeauftrag kann als `direct_follow_up` gespeichert werden. Erfordert die neue Antwort die Überwachung desselben zuvor freigegebenen Runs im selben Chat, prüft der Worker dessen Status erneut. Ein neuer Folgeauftrag erlaubt genau eine zusätzliche Antwort. Ein erneutes Ereignis für dieselbe Nachricht erzeugt keinen zweiten Versand.
+

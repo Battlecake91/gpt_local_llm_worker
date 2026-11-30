@@ -64,11 +64,12 @@ class RunningChat:
         return next((task for task in self.tasks.ledger.list({CHAT})
                      if task["status"] == "DONE" and task["action"] == action), None)
 
-    def wait_for_reply(self, text):
+    def wait_for_reply(self, text, *, count=1):
         def delivered():
             with self.store.connect() as db:
                 return db.execute("""SELECT text,observed_message_id FROM chat_outbound
-                    WHERE conversation_id=? AND status='SENT'""", (CHAT,)).fetchone()
+                    WHERE conversation_id=? AND status='SENT' AND text=?
+                    ORDER BY rowid DESC LIMIT 1""", (CHAT, text)).fetchone()
         reply, observed = self.wait_for(delivered, f"Zustellbeleg für {text}")
         assert reply == text and observed
         playwright.expect(self.page.locator(f'[data-message-id="{observed}"]')).to_have_text(text)
@@ -76,7 +77,7 @@ class RunningChat:
                                   for turn in self.store.messages(self.store.list()[0]["tab_id"])),
                       "versandter Beitrag zurück in der Chat-Synchronisierung")
         with self.store.connect() as db:
-            assert db.execute("SELECT count(*) FROM chat_outbound").fetchone()[0] == 1
+            assert db.execute("SELECT count(*) FROM chat_outbound").fetchone()[0] == count
         playwright.expect(self.page.get_by_text(text, exact=True)).to_have_count(1)
         assert self.page.locator("body").get_attribute("data-unrelated-click") is None
 
@@ -197,6 +198,21 @@ def test_ci_rerun_reaches_the_chat_without_a_confirmation_click(chat):
     task = chat.task("WAIT_GITHUB_ACTIONS")
     assert task and task["run_resolution"] == "direct_request"
     assert chat.monitor.list(RUN)[0]["run_attempt"] == 3
+    assert len(chat.github_requests) == 2 and not chat.ollama_requests
+
+
+@pytest.mark.parametrize("chat", ["ci"], indirect=True)
+def test_short_ci_follow_up_rechecks_the_same_run_and_posts_the_current_result(chat):
+    chat.store.outbox.set_auto(CHAT, True)
+    chat.submit(f"Überwache diesen GitHub-Actions-Run: {RUN}")
+    chat.wait_for_reply("grün")
+    chat.github_state.update(conclusion="failure", run_attempt=4)
+    chat.submit("Bitte mich erneut um den Woprkflow")
+    chat.wait_for_reply("rot", count=2)
+    newest, oldest = chat.tasks.ledger.list({CHAT})
+    assert oldest["run_resolution"] == "direct_request"
+    assert newest["run_resolution"] == "direct_follow_up"
+    assert chat.monitor.list(RUN)[0]["run_attempt"] == 4
     assert len(chat.github_requests) == 2 and not chat.ollama_requests
 
 

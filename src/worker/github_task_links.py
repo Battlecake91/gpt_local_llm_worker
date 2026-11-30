@@ -37,6 +37,14 @@ RERUN_REQUEST = re.compile(
     r"\b(?:(?:erneut|noch\s*mal|noch\s+einmal|neu)\s+(?:start\w*|gestart\w*|ausführ\w*|ausfuehr\w*)|"
     r"(?:re-?run|run\s+again))\b", re.IGNORECASE,
 )
+FOLLOW_UP_REQUEST = re.compile(
+    r"bitte\s+(?:mich|uns)\s+(?:erneut|noch\s*mal|noch\s+einmal)\s+"
+    r"um\s+(?:denselben|diesen|den|das)\s+(?:workflow|woprkflow|ci(?:[- ]run)?|run|job|test)[.!?]*",
+    re.IGNORECASE,
+)
+MONITOR_INSTRUCTION = re.compile(
+    r"^\s*(?:\*\*)?(?:bitte\s+)?(?:überwache|beobachte|verfolge)\s+", re.IGNORECASE | re.MULTILINE,
+)
 NON_REQUEST = re.compile(
     r"\b(?:nicht|kein(?:e[nmrs]?)?|ohne|never|without|do not|don['’]t|hypothetisch|hypothetical|"
     r"beispiel|example)\b", re.IGNORECASE,
@@ -97,7 +105,10 @@ class TaskRunLinks:
             return False
         prompt, answer = messages[-2:]
         url = requested_run_url(prompt["text"], answer["text"])
-        if url is None:
+        follow_up = url is None and FOLLOW_UP_REQUEST.fullmatch(" ".join(prompt["text"].split())) is not None
+        if follow_up and MONITOR_INSTRUCTION.search(answer["text"]):
+            url, _ = find_run_url(answer["text"])
+        if not url:
             return False
         task_id = identity(conversation_id, answer)
         with self.store.lock, self.lock, self.store.connect() as db:
@@ -111,9 +122,17 @@ class TaskRunLinks:
                 (tab_id, conversation_id, time.time() - STALE_SECONDS, answer["message_id"],
                  answer["sha256"], answer["text"], prompt["message_id"], prompt["sha256"],
                  prompt["text"])).fetchone()
-            if origin is None or not TaskLedger.insert(db, tab_id, conversation_id, answer):
+            if origin is None:
                 return False
-            self.monitor.enroll(db, url, retry_error=True, refresh_legacy=True,
+            if follow_up:
+                previous = db.execute("""SELECT url FROM task_github_runs
+                    WHERE conversation_id=? AND approved=1
+                    ORDER BY approved_at DESC,rowid DESC LIMIT 1""", (conversation_id,)).fetchone()
+                if previous is None or previous[0] != url:
+                    return False
+            if not TaskLedger.insert(db, tab_id, conversation_id, answer):
+                return False
+            self.monitor.enroll(db, url, retry_error=True, refresh_completed=True,
                                 rerun=bool(RERUN_REQUEST.search(prompt["text"])))
             db.execute("""INSERT INTO task_github_runs
                 (task_id,conversation_id,tab_id,answer_sha256,url,approved,created_at,approved_at,chat_title)
@@ -122,7 +141,8 @@ class TaskRunLinks:
             TaskLedger.write(db, task_id, "DONE", TaskDecision(
                 "WAIT_GITHUB_ACTIONS", "GitHub-Run überwachen",
                 "Dein Überwachungsauftrag benennt einen eindeutig zugeordneten GitHub-Actions-Run.",
-                "", False, github_run_url=url, run_resolution="direct_request",
+                "", False, github_run_url=url,
+                run_resolution="direct_follow_up" if follow_up else "direct_request",
             ))
         self.monitor.wakeup.set()
         return True
@@ -212,7 +232,7 @@ class TaskRunLinks:
             if link["approved"]:
                 return result
             rerun = len(context) >= 2 and context[-2]["role"] == "user" and RERUN_REQUEST.search(context[-2]["text"])
-            self.monitor.enroll(db, result, restart_inactive=True, refresh_legacy=True, rerun=bool(rerun))
+            self.monitor.enroll(db, result, restart_inactive=True, refresh_completed=True, rerun=bool(rerun))
             db.execute("""UPDATE task_github_runs SET approved=1,
                 approved_at=?,tab_id=?,chat_title=? WHERE task_id=? AND approved=0""",
                 (time.time(), tab_id, chat["title"], task_id))

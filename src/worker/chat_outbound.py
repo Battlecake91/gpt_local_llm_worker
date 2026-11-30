@@ -199,7 +199,11 @@ class ChatOutbox:
                   AND r.status='completed' AND r.conclusion IN ('success','failure')""",
                 (task_id, conversation_id)).fetchone()
             if run:
-                key = "ci:" + run[0] + (f"#{run[2]}" if run[2] > 1 else "")
+                key = "ci:" + run[0]
+                if json.loads(details).get("run_resolution") == "direct_follow_up":
+                    key += f"#request:{task_id}"
+                elif run[2] > 1:
+                    key += f"#{run[2]}"
                 return key, {"success": "grün", "failure": "rot"}[run[1]]
         if action == "CONTINUE_REQUIRED":
             analysis = json.loads(details)

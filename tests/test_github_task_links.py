@@ -240,14 +240,52 @@ def test_new_chat_request_enrolls_and_checks_already_completed_run_before_ollama
                                                   "completed_message_id": "assistant-1-2"}))
             engine.tick()
             assert len(engine.ledger.list()) == 2
-            assert monitor.list()[0]["status"] == "completed"
+            assert monitor.list()[0]["status"] == "PENDING"
             monitor.poll_once()
-            assert [request.method for request in calls] == ["GET"]
+            assert [request.method for request in calls] == ["GET", "GET"]
             assert not monitor.take_notification(URL, "completed")
             assert not ollama.calls
         finally:
             engine.shutdown()
             monitor.shutdown()
+
+
+@pytest.mark.parametrize(("prior_chat", "prior_url", "answer", "authorized"), [
+    ("chat-one", URL, "Bitte überwache den CI-Workflow: " + URL, True),
+    ("chat-other", URL, "Bitte überwache den CI-Workflow: " + URL, False),
+    ("chat-one", OTHER, "Bitte überwache den CI-Workflow: " + URL, False),
+    (None, URL, "Bitte überwache den CI-Workflow: " + URL, False),
+    ("chat-one", URL, "Bitte überwache: " + URL + " oder " + OTHER, False),
+    ("chat-one", URL, "Der CI-Workflow ist fertig: " + URL, False),
+])
+def test_short_follow_up_requires_the_same_previously_approved_run(tmp_path, prior_chat, prior_url, answer, authorized):
+    store = ChatStore(tmp_path / "follow-up.sqlite")
+    links = TaskRunLinks(store, GitHubRunMonitor(store, start_thread=False))
+    ledger = TaskLedger(store)
+    if prior_chat:
+        store.put(snap(prior_url, conversation_id=prior_chat))
+        assert links.enroll_requested(8, prior_chat, store.messages(8))
+    current = snap(answer).model_copy(update={"document_nonce": "1" * 36})
+    current.messages[0].message_id = "follow-up-user"
+    current.messages[0].text = "Bitte mich erneut um den Woprkflow"
+    current.messages[1].message_id = "follow-up-assistant"
+    store.put(current)
+    messages = store.messages(8)
+    assert links.enroll_requested(8, "chat-one", messages) is authorized
+    if authorized:
+        task_id = identity("chat-one", messages[-1])
+        assert links.get(task_id)["approved"]
+        assert ledger.list()[0]["run_resolution"] == "direct_follow_up"
+        assert not links.enroll_requested(8, "chat-one", messages)
+        address = (8, "chat-one", messages[-1]["message_id"], messages[-1]["sha256"])
+        with store.connect() as db:
+            db.execute("""UPDATE watched_github_runs SET status='completed',conclusion='failure',
+                run_attempt=4,active=0 WHERE url=?""", (URL,))
+        store.outbox.send_suggestion(*address, "rot")
+        with store.connect() as db:
+            db.execute("""UPDATE chat_outbound SET status='SENT'""")
+            db.execute("""UPDATE watched_github_runs SET conclusion='success',run_attempt=5 WHERE url=?""", (URL,))
+        assert store.outbox.suggested_reply(*address) is None
 
 
 def test_automatic_enrollment_rechecks_origin_and_preserves_a_stopped_run(tmp_path):
