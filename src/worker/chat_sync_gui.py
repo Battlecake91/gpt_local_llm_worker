@@ -536,7 +536,7 @@ def main():
             is_review = bool(task and task["action"] == "REVIEW_COMMAND" and task["status"] == "DONE")
             if is_review:
                 target = task.get("target")
-                text = ["Zielsystem — " + (target if target in allowed_hosts else "ungeklärt")]
+                text = ["Zielsystem — " + (target if target in runtime.targets else "ungeklärt")]
                 text.extend(
                     f'{command["shell"]} · {command["risk"]} · {command["risk_reason"]}\n{command["text"]}'
                     for command in task.get("commands", ())

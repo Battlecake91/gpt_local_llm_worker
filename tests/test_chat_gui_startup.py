@@ -1,6 +1,7 @@
 """Real Qt smoke test: chat -> selectable messages -> matching analysis/action."""
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -9,12 +10,16 @@ from pathlib import Path
 
 import pytest
 
+from test_operator_hosts import fixture_key_and_fingerprint
 
-def test_gui_chat_message_analysis_navigation(tmp_path):
+
+@pytest.mark.parametrize("configured_target", [False, True])
+def test_gui_chat_message_analysis_navigation(tmp_path, configured_target):
     pytest.importorskip("PySide6")
     hook_dir = tmp_path / "hook"
     hook_dir.mkdir()
     (hook_dir / "sitecustomize.py").write_text(textwrap.dedent("""
+        import os
         from PySide6.QtWidgets import QApplication, QDialog, QPushButton, QTextEdit
 
         def inspected_exec(self):
@@ -96,10 +101,17 @@ def test_gui_chat_message_analysis_navigation(tmp_path):
             # Earlier assistant response has its OWN persisted task.
             win.message_list.setCurrentRow(1)
             self.processEvents()
-            if "Alter CI-Workflow" != win.selected_task["title"]:
+            if "NAS-Status prüfen" != win.selected_task["title"]:
                 raise RuntimeError("historical_assistant_task_not_retrieved")
-            if "Keine Folgeaktion" not in win.message_list.item(1).text():
+            if "Befehl zur Prüfung" not in win.message_list.item(1).text():
                 raise RuntimeError("history_message_status_not_plain_language")
+            target = os.environ["WORKER_EXPECTED_REVIEW_TARGET"]
+            review_lines = win.review_details.toPlainText().splitlines()
+            if (not win.review_details.isVisible() or not review_lines
+                    or review_lines[0] != f"Zielsystem — {target}"
+                    or "shell · LOW · Bekannter lesender Befehl." not in review_lines
+                    or "uptime" not in review_lines):
+                raise RuntimeError(f"command_review_not_rendered: {review_lines!r}")
             if win.approve_run.isVisible() or not win.analyze_button.isVisible():
                 raise RuntimeError("historical_answer_should_offer_manual_analysis")
 
@@ -178,12 +190,14 @@ def test_gui_chat_message_analysis_navigation(tmp_path):
     env = dict(os.environ)
     env["QT_QPA_PLATFORM"] = "offscreen"
     env["LOCALAPPDATA"] = str(tmp_path)
+    env["WORKER_EXPECTED_REVIEW_TARGET"] = "lab" if configured_target else "ungeklärt"
     source = str(Path(__file__).resolve().parents[1] / "src")
     env["PYTHONPATH"] = os.pathsep.join([str(hook_dir), source])
 
     from worker.chat_sync import ChatStore, ChatSnapshot
     from worker.chat_tasks import TaskLedger, identity
     from worker.chat_task_classifier import TaskDecision
+    from worker.command_review import CommandReview
 
     store = ChatStore(tmp_path / "chats.sqlite")
     store.put(ChatSnapshot.model_validate({
@@ -193,7 +207,7 @@ def test_gui_chat_message_analysis_navigation(tmp_path):
             {"role": "user", "message_id": "user-1", "complete": True,
              "text": "Bitte prüfe den Run"},
             {"role": "assistant", "message_id": "old-assistant",
-             "complete": True, "text": "Alter CI-Workflow"},
+             "complete": True, "text": "NAS-Status prüfen:\n\n```bash\nuptime\n```"},
             {"role": "user", "message_id": "user-2", "complete": True,
              "text": "Was ist der Status?"},
             {"role": "assistant", "message_id": "assistant-1", "complete": True,
@@ -222,7 +236,9 @@ def test_gui_chat_message_analysis_navigation(tmp_path):
     older, latest = store.messages(42)[1], store.messages(42)[-1]
     assert ledger.begin(42, "chat-live", older)
     ledger.update(identity("chat-live", older), "DONE", TaskDecision(
-        "NO_ACTION", "Alter CI-Workflow", "Nur Hinweis", "mock-qwen", False))
+        "REVIEW_COMMAND", "NAS-Status prüfen", "Lesender Befehl", "mock-qwen", False,
+        target="lab", commands=(CommandReview("uptime", "shell", "LOW", "Bekannter lesender Befehl."),)))
+    ledger.acknowledge_user_action(identity("chat-live", older))
     assert ledger.begin(42, "chat-live", latest)
     ledger.update(identity("chat-live", latest), "DONE", TaskDecision(
         "WAIT_GITHUB_ACTIONS", "GitHub Workflow überwachen", "Noch offen",
@@ -250,6 +266,13 @@ def test_gui_chat_message_analysis_navigation(tmp_path):
         "--ollama-profiles", str(tmp_path / "profiles.json"),
         "--port", "0",
     ]
+    if configured_target:
+        targets = tmp_path / "targets.json"
+        host_key, _ = fixture_key_and_fingerprint()
+        targets.write_text(json.dumps([{"host_id": "lab", "hostname": "lab.example.invalid",
+                                        "port": 22, "username": "operator", "host_public_key": host_key}]),
+                           encoding="utf-8")
+        command.extend(["--targets", str(targets)])
     result = subprocess.run(command, env=env, capture_output=True, text=True,
                             timeout=25)
     assert result.returncode == 0, result.stdout + "\n" + result.stderr
