@@ -27,6 +27,7 @@ ROOT = Path(__file__).resolve().parents[2]
 CHAT = "worker-acceptance"
 CHAT_URL = "https://chatgpt.com/c/" + CHAT
 RUN = "https://github.com/acme/worker-fixture/actions/runs/123"
+NEW_RUN = "https://github.com/acme/worker-fixture/actions/runs/124"
 
 
 def until(predicate, description, timeout=18):
@@ -92,14 +93,20 @@ def chat(tmp_path, request):
         "name": "acceptance", "url": "http://127.0.0.1:11434", "model": "fixture",
         "timeout_seconds": 5, "auth_env": None,
     }]}), encoding="utf-8")
-    github_state = {"conclusion": "success", "run_attempt": 2}
+    github_state = {"status": "completed", "conclusion": "success", "run_attempt": 2}
     github_requests, ollama_requests = [], []
 
     def github(req):
         github_requests.append(req)
         assert req.method == "GET"
-        assert str(req.url) == "https://api.github.com/repos/acme/worker-fixture/actions/runs/123"
-        return httpx.Response(200, json={"id": 123, "status": "completed", "html_url": RUN,
+        assert req.url.host == "api.github.com"
+        if scenario == "ci-new" and req.url.path == "/repos/acme/worker-fixture/actions/runs/123":
+            return httpx.Response(200, json={"id": 123, "html_url": RUN, "status": "completed",
+                                             "conclusion": "failure", "run_attempt": 2})
+        candidate = NEW_RUN if scenario == "ci-new" else RUN
+        run_id = int(candidate.rsplit("/", 1)[1])
+        assert req.url.path == f"/repos/acme/worker-fixture/actions/runs/{run_id}"
+        return httpx.Response(200, json={"id": run_id, "html_url": candidate,
                                          "name": "Fixture workflow", **github_state})
 
     def ollama(req):
@@ -145,7 +152,7 @@ def chat(tmp_path, request):
         try:
             sw = next(iter(context.service_workers), None) or context.wait_for_event("serviceworker", timeout=10000)
             extension_id = sw.url.split("/")[2]
-            monitor = GitHubRunMonitor(store, client=github_client, start_thread=False)
+            monitor = GitHubRunMonitor(store, interval=5, client=github_client, start_thread=False)
             links = TaskRunLinks(store, monitor)
             tasks = ChatTaskEngine(store, ChatTaskClassifier(profile, ollama_client),
                                    direct_task=links.enroll_requested, direct_recovery=links.recover_current)
@@ -202,6 +209,29 @@ def test_ci_rerun_reaches_the_chat_without_a_confirmation_click(chat):
     assert task and task["run_resolution"] == "direct_request"
     assert chat.monitor.list(RUN)[0]["run_attempt"] == 3
     assert len(chat.github_requests) == 2 and not chat.ollama_requests
+
+
+@pytest.mark.parametrize("chat", ["ci-new"], indirect=True)
+@pytest.mark.parametrize(("conclusion", "reply"), [("success", "grün"), ("failure", "rot")])
+def test_new_ci_posts_only_the_confirmed_result_after_the_run_finishes(chat, conclusion, reply):
+    chat.monitor.watch(RUN)
+    chat.monitor.poll_once()
+    assert chat.monitor.list(RUN)[0]["conclusion"] == "failure"
+    chat.store.outbox.set_auto(CHAT, True)
+    chat.github_state.update(status="in_progress", conclusion=None, run_attempt=1)
+    chat.submit("Erstelle einen neuen einfachen CI der grün wird und bitte mich um überwachung.")
+    chat.wait_for(lambda: any(run["status"] == "in_progress" for run in chat.monitor.list(NEW_RUN)),
+                  "neuen, laufenden CI-Run ohne Klick aufnehmen")
+    task = chat.task("WAIT_GITHUB_ACTIONS")
+    assert task and task["run_resolution"] == "direct_request"
+    assert chat.links.get(task["task_id"])["url"] == NEW_RUN
+    assert chat.store.outbox.ready_reply(task["tab_id"], CHAT) is None
+    playwright.expect(chat.page.locator('[data-message-author-role="user"]')).to_have_count(2)
+    chat.github_state.update(status="completed", conclusion=conclusion)
+    chat.wait_for_reply(reply)
+    assert chat.monitor.list(NEW_RUN)[0]["conclusion"] == conclusion
+    assert len([request for request in chat.github_requests if request.url.path.endswith("/124")]) >= 2
+    assert not chat.ollama_requests
 
 
 @pytest.mark.parametrize("chat", ["ci"], indirect=True)

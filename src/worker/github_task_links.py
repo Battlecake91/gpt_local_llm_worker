@@ -29,9 +29,10 @@ DIRECT_REQUEST = re.compile(
 )
 CI_CONTEXT = re.compile(r"\b(?:ci|github|workflow|run|build|job)\b", re.IGNORECASE)
 DELEGATED_REQUEST = re.compile(
-    rf"^(?:bitte\s+)?(?:kannst|könntest|würdest)\s+du\s+"
+    rf"^(?:bitte\s+)?(?:(?:kannst|könntest|würdest)\s+du\b|(?:erstelle|starte|erzeuge|lege|richte)\b)"
     rf".{{0,125}}\b(?:test|ci|workflow|run|build|job)\b.{{0,160}}"
-    rf"\b(?:mich|uns)\s+(?:darum\s+)?bitten?\b.{{0,95}}\b{MONITOR}\b", re.IGNORECASE,
+    rf"\b(?:(?:mich|uns)\s+(?:darum\s+)?bitten?|(?:bitte|frage|fordere)\s+(?:mich|uns))"
+    rf"\b.{{0,95}}\b{MONITOR}\b", re.IGNORECASE,
 )
 RERUN_REQUEST = re.compile(
     r"\b(?:(?:erneut|noch\s*mal|noch\s+einmal|neu)\s+(?:start\w*|gestart\w*|ausführ\w*|ausfuehr\w*)|"

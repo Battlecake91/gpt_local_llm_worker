@@ -36,12 +36,15 @@
       pre.append(code);
       return pre;
     }
-    if (document.body.dataset.scenario === "ci") {
+    const scenario = document.body.dataset.scenario;
+    if (scenario === "ci" || scenario === "ci-new") {
       const paragraph = document.createElement("p");
       paragraph.className = "markdown";
-      paragraph.append("Bitte überwache den folgenden CI-Workflow: ");
+      paragraph.append(scenario === "ci-new"
+        ? "Ein neuer CI-Workflow läuft. Erwartetes Ergebnis: Erfolg. Bitte überwache diesen Run: "
+        : "Bitte überwache den folgenden CI-Workflow: ");
       const link = document.createElement("a");
-      link.href = run;
+      link.href = scenario === "ci-new" ? run.replace(/123$/, "124") : run;
       link.textContent = "CI-Run öffnen";
       paragraph.append(link);
       return paragraph;

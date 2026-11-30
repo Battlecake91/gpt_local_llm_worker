@@ -88,3 +88,5 @@ Ein verkürzter Folgeauftrag kann als `direct_follow_up` gespeichert werden. Erf
 
 „Wiederholen“ erbt einen CI-Auftrag aus der unmittelbar vorangehenden Folge von Beiträgen zum selben Run. Ein aktueller offener Vorschlag kann wieder aufgenommen werden, wenn der Worker seine Browser-Beobachtung bereits gespeichert hat und Chat, Dokument, Nachrichtenfassung sowie Autoantwort-Opt-in noch übereinstimmen.
 
+Ein kombinierter Nutzerauftrag zur Erstellung und Überwachung einer CI kann den neu belegten Run direkt aufnehmen. Die Kurzantwort wird erst aus dem bestätigten Abschluss der GitHub-API abgeleitet. Eine Ergebnisprognose aus der Assistentenantwort ist dafür unwirksam.
+
