@@ -108,3 +108,12 @@ test('active bridge strips the ChatGPT referral from exact PR and run links',()=
     el('a',[txt('Fremdparameter')],{href:pr+referral+'&token=ignored'})]);
   assert.equal(activeExtract(message([p])), '[PR #9]('+pr+') · '+run+' · Actions · Fremdparameter');
 });
+
+test('active bridge preserves repository Actions only when the anchor names a PR',()=>{
+  const {extract: activeExtract}=require('../extension-active/extractor.js');
+  const actions='https://github.com/acme/heating/actions';
+  const href=actions+'?utm_source=chatgpt.com';
+  const p=el('p',[el('a',[txt('CI für PR #10')],{href}),txt(' · '),
+    el('a',[txt('CI-Übersicht')],{href})]);
+  assert.equal(activeExtract(message([p])), '[CI für PR #10]('+actions+') · CI-Übersicht');
+});

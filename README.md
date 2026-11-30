@@ -317,6 +317,8 @@ Für **PR-Checks** auf `fix/ci-pr-classification-20261130` die Worker-GUI neu st
 
 Eine Aufforderung wie „CI für PR #10“ mit „Bitte das Ergebnis mit grün oder rot melden“ erscheint als CI-Auftrag. Fehlt im erfassten Text eine GitHub-Adresse, zeigt der Worker die fehlende Zuordnung an. Beim Start mit dem neuen Worker wird auch eine bereits gespeicherte Fehlklassifikation der aktuellen synchronisierten Antwort korrigiert.
 
+Mit **Bridge 0.2.8** reicht für **PR-Checks öffnen** auch ein Link zur Actions-Übersicht mit einer eindeutigen PR-Nummer im Linktext. Worker neu starten und die Erweiterung unter `brave://extensions` neu laden. Einen bereits erfassten Beitrag erneut synchronisieren und analysieren, damit die Analyse den ergänzten Link verwendet.
+
 Zum Update die GUI schließen, `fix/reliable-worker-actions-20261130` auschecken und mit `py -m worker.chat_sync_gui` neu starten. Die Bridge 0.2.3 kann weiterverwendet werden. Für den Rollback die GUI schließen, `fix/automatic-github-monitoring-20261130` auschecken und die GUI neu starten. Die zusätzliche SQLite-Spalte kann bestehen bleiben.
 
 Zum Rollback die GUI schließen, die Erweiterung deaktivieren, auf `feature/gui-readability-polish-20261129` wechseln, `extension-active/` neu laden und die GUI wieder starten. Neue Outbox-Datensätze bleiben in SQLite für diese Version gespeichert. Einen offenen Entwurf bei Bedarf vor dem Wechsel verwerfen.

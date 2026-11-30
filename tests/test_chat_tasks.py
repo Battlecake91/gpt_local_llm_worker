@@ -610,6 +610,27 @@ def test_colour_report_with_run_and_no_pr_reference_is_still_ci(tmp_path):
     assert decision.action == "WAIT_GITHUB_ACTIONS" and decision.github_run_url == run
 
 
+@pytest.mark.parametrize(("links", "checks"), [
+    ("[CI für PR #10](https://github.com/acme/heating/actions?utm_source=chatgpt.com)",
+     "https://github.com/acme/heating/pull/10/checks"),
+    ("[CI für PR #10](https://github.com/acme/heating/actions)",
+     "https://github.com/acme/heating/pull/10/checks"),
+    ("[CI-Übersicht](https://github.com/acme/heating/actions)", None),
+    ("[CI für PR #10 oder PR #11](https://github.com/acme/heating/actions)", None),
+    ("[CI für PR #10](https://github.com/acme/heating/actions)\n"
+     "[CI für PR #10](https://github.com/other/heating/actions)", None),
+])
+def test_ci_colours_bind_actions_overview_to_pr_named_in_anchor(tmp_path, links, checks):
+    answer = PR_COLOUR_REQUEST.replace("CI für PR #10", links)
+    requests = []
+    with client_with_answer(structured("USER_INPUT_REQUIRED"), requests) as client:
+        decision = ChatTaskClassifier(profile(tmp_path), client).classify(messages(answer))
+    assert not requests
+    assert decision.action == "WAIT_GITHUB_ACTIONS" and decision.run_resolution == "pull_request"
+    assert decision.github_pull_checks_url == checks
+    assert decision.github_run_url is None
+
+
 def test_current_saved_ci_colour_request_is_repaired_without_guessing_a_run(tmp_path):
     store = ChatStore(tmp_path / "saved.sqlite")
     store.put(snapshot(reply=PR_COLOUR_REQUEST))

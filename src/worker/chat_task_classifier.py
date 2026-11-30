@@ -56,11 +56,17 @@ INLINE_TERMINAL = re.compile(
     r"^(?:git|gh|npm|pnpm|node|python(?:3|\.exe)?|py|docker|kubectl|curl|wget|sudo|rm|"
     r"systemctl|zfs|zpool|pip|pytest|ls|cat|grep|rg)\s+\S", re.IGNORECASE,
 )
-PULL_URL = r"https://github\.com/[A-Za-z0-9_-][A-Za-z0-9_.-]*/[A-Za-z0-9_-][A-Za-z0-9_.-]*/pull/[1-9][0-9]{0,18}"
+GITHUB_REPOSITORY = r"https://github\.com/[A-Za-z0-9_-][A-Za-z0-9_.-]*/[A-Za-z0-9_-][A-Za-z0-9_.-]*"
+PULL_URL = rf"{GITHUB_REPOSITORY}/pull/[1-9][0-9]{{0,18}}"
 PULL_LINK = re.compile(
     rf"(?<![\w/@.=%-])({PULL_URL})(?:/checks)?/?(?:\?utm_source=chatgpt\.com)?(?![\w/?#&@.=%-])"
 )
 PULL_REFERENCE = re.compile(r"\b(?:pull request|pr)\s+#?[1-9][0-9]*\b", re.IGNORECASE)
+PR_NUMBER = re.compile(r"\b(?:pull request|pr)\s+#([1-9][0-9]{0,18})\b", re.IGNORECASE)
+LABELLED_ACTIONS_LINK = re.compile(
+    rf"\[(?P<label>[^\[\]\r\n]+)\]\((?P<repo>{GITHUB_REPOSITORY})"
+    r"/actions/?(?:\?utm_source=chatgpt\.com)?\)"
+)
 CI_PENDING = re.compile(
     r"\b(?:sobald|bis|wenn)\s+(?:die\s+)?(?:ci|checks|pipeline)\s+(?:grün|green|fertig|durch|abgeschlossen)"
     r"|\b(?:ci|checks|pipeline)\s+(?:läuft|laufen|steht\s+aus|pending|in_progress)\b",
@@ -131,6 +137,9 @@ def pending_ci(answer: str, sources: list[CommandSource] | None = None, *,
     elif result_request_only or not (CI_PENDING.search(answer) or CI_MONITOR_REQUEST.search(answer)):
         return None
     pull_urls = {match[1] + "/checks" for match in PULL_LINK.finditer(answer)}
+    for link in LABELLED_ACTIONS_LINK.finditer(answer):
+        numbers = set(PR_NUMBER.findall(link["label"]))
+        pull_urls.update(f"{link['repo']}/pull/{number}/checks" for number in numbers)
     mentions_pull = bool(pull_urls or PULL_REFERENCE.search(answer))
     runs = extract_run_urls(answer)
     if not mentions_pull and not (report_requested and (runs or CI_RESULT_CONTEXT.search(answer))):
