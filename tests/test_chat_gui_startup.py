@@ -23,8 +23,21 @@ def test_gui_chat_message_analysis_navigation(tmp_path):
             if len(windows) != 1:
                 raise RuntimeError("expected_one_visible_chat_gui")
             win = windows[0]
+            toasts = []
+
+            class Tray:
+                def showMessage(self, title, message, *_):
+                    toasts.append((title, message))
+
+                def hide(self):
+                    pass
+
+            win.tray = Tray()
             self.processEvents()
             win.refresh()
+            if toasts != [("Chat · Hardware-Abnahme",
+                           "Datei oder Foto hochladen\\nTypenschild hochladen")]:
+                raise RuntimeError(f"notification_has_wrong_origin_or_input: {toasts!r}")
             if win.chats.count() != 2 or win.message_list.count() != 4:
                 raise RuntimeError("chat_or_message_list_missing")
             if win.technical_group.isChecked() or win.advanced_github.isChecked():
@@ -197,14 +210,18 @@ def test_gui_chat_message_analysis_navigation(tmp_path):
         "mock-qwen", False,
         "https://github.com/Battlecake91/gpt_local_llm_worker/actions/runs/46179364959"
     ))
+    store.put(ChatSnapshot.model_validate({
+        "tab_id": 99, "conversation_id": "archived-chat",
+        "title": "Hardware-Abnahme", "generating": False, "messages": [],
+    }))
     archived = {**latest, "message_id": "archived-a"}
     assert ledger.begin(99, "archived-chat", archived)
     archived_key = identity("archived-chat", archived)
     ledger.update(archived_key, "DONE", TaskDecision(
         "USER_INPUT_REQUIRED", "Typenschild benötigt", "Ein Foto fehlt", "mock-qwen", False,
-        required_input="Typenschild hochladen",
+        required_input="Typenschild hochladen", required_input_kind="FILE_UPLOAD",
     ))
-    ledger.mark_notified(archived_key)
+    store.remove(99)
 
     command = [
         sys.executable, "-m", "worker.chat_sync_gui",

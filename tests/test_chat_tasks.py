@@ -545,12 +545,30 @@ def test_invalid_command_indices_never_reference_a_command(tmp_path, indices):
 
 def test_user_action_survives_extraneous_command_and_multiline_model_text(tmp_path):
     decision = structured("USER_INPUT_REQUIRED", title="GUI\nprüfen", reason="Ein Update\nist erforderlich.",
-                          suggested_next_step="GUI aktualisieren.\nDanach öffnen.", commands=["invented"], risk="HIGH")
-    with client_with_answer(decision, []) as client:
+                          suggested_next_step="GUI aktualisieren.\nDanach öffnen.", commands=["invented"],
+                          risk="HIGH", required_input_kind="MANUAL_STEP")
+    records = []
+    with client_with_answer(decision, records) as client:
         result = ChatTaskClassifier(profile(tmp_path), client).classify(messages("Aktualisiere bitte deine GUI."))
     assert result.title == "GUI prüfen"
     assert result.required_input == "GUI aktualisieren. Danach öffnen."
+    assert result.required_input_kind == "MANUAL_STEP"
     assert not result.commands
+    schema = json.loads(records[0].content)["format"]
+    assert "required_input_kind" in schema["required"]
+    assert "FILE_UPLOAD" in schema["properties"]["required_input_kind"]["enum"]
+
+
+@pytest.mark.parametrize(("action", "kind"), [
+    ("USER_INPUT_REQUIRED", "invented"),
+    ("USER_INPUT_REQUIRED", {"type": "APPROVAL"}),
+    ("NO_ACTION", "APPROVAL"),
+])
+def test_invalid_or_irrelevant_input_kind_is_discarded(tmp_path, action, kind):
+    decision = structured(action, required_input="Entscheidung mitteilen", required_input_kind=kind)
+    with client_with_answer(decision, []) as client:
+        result = ChatTaskClassifier(profile(tmp_path), client).classify(messages())
+    assert result.action == action and result.required_input_kind is None
 
 
 @pytest.mark.parametrize(("prompt", "expected"), [
@@ -582,11 +600,30 @@ def test_required_action_stays_pending_after_notification_chat_removal_and_resta
     ledger = TaskLedger(store)
     task, = ledger.pending_user_actions()
     assert task["notified"] and task["required_input"] == "GUI aktualisieren"
+    assert task["chat_title"] == "Test chat"
     ledger.acknowledge_user_action(key)
     assert not TaskLedger(store).pending_user_actions()
     assert ledger.retry(19, "chat-123", msg)
     ledger.update(key, "DONE", TaskDecision("REVIEW_COMMAND", "Befehl prüfen", "Kommando", "", False))
     assert not ledger.pending_user_actions()[0]["notified"]
+
+
+def test_notification_title_migration_matches_conversation_and_survives_tab_reuse(tmp_path):
+    store = ChatStore(tmp_path / "history.sqlite")
+    initial = snapshot()
+    store.put(initial)
+    message = store.messages(19)[-1]
+    ledger = TaskLedger(store)
+    assert ledger.begin(19, "chat-123", message)
+    ledger.update(identity("chat-123", message), "DONE", TaskDecision(
+        "CONTINUE_REQUIRED", "Prüfung fortsetzen", "Nächster Schritt offen", "", False,
+    ))
+    with store.connect() as db:
+        db.execute("ALTER TABLE chat_tasks DROP COLUMN chat_title")
+    ledger = TaskLedger(store)
+    store.put(initial.model_copy(update={"title": "Anderer Chat", "conversation_id": "chat-new"}))
+    task, = ledger.pending_user_actions()
+    assert (task["chat_title"], task["conversation_id"]) == ("Test chat", "chat-123")
 
 
 @pytest.mark.parametrize("repeat_request", ["wiederholen", "Wiederhole den PowerShell-Befehl."])

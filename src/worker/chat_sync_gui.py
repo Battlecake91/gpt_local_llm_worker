@@ -775,6 +775,27 @@ def main():
                 "REVIEW_COMMAND": "Erkannten Befehl in der GUI prüfen.",
             }[row["action"]]
 
+        @staticmethod
+        def user_action_kind(row):
+            if row["action"] == "REVIEW_COMMAND":
+                return "Befehl prüfen"
+            if row["action"] == "CONTINUE_REQUIRED":
+                return "Fortsetzung anstoßen"
+            return {
+                "FILE_UPLOAD": "Datei oder Foto hochladen",
+                "APPROVAL": "Freigabe erforderlich",
+                "DECISION": "Entscheidung erforderlich",
+                "INFORMATION": "Information benötigt",
+                "MANUAL_STEP": "Manueller Schritt erforderlich",
+            }.get(row.get("required_input_kind"), "Eingabe erforderlich")
+
+        @staticmethod
+        def user_action_chat(row):
+            title = " ".join(row["chat_title"].replace("\0", "").split())
+            if title:
+                return title
+            return "ID " + row["conversation_id"]
+
         def show_pending_user_actions(self):
             dialog = QDialog(self)
             dialog.setWindowTitle("Deine Aktion nötig")
@@ -800,7 +821,7 @@ def main():
                     details.setPlainText("Keine ungelesenen Aktionen.")
                     return
                 row = item.data(Qt.UserRole)
-                lines = [self.user_action_message(row), row["reason"]]
+                lines = [self.user_action_kind(row), self.user_action_message(row), row["reason"]]
                 for command in row.get("commands", ()):
                     lines.append(f'{command["shell"]} · {command["risk"]}\n{command["text"]}')
                 details.setPlainText("\n\n".join(dict.fromkeys(filter(None, lines))))
@@ -808,7 +829,7 @@ def main():
             def populate():
                 entries.clear()
                 for row in tasks.ledger.pending_user_actions():
-                    entries.addItem(f'{row["title"]} · {row["chat_title"] or "Gespeicherter Chat"}')
+                    entries.addItem(f'{row["title"]} · {self.user_action_chat(row)}')
                     entries.item(entries.count() - 1).setData(Qt.UserRole, row)
                 entries.setCurrentRow(0)
                 display()
@@ -832,12 +853,15 @@ def main():
             for row in pending:
                 if row["notified"]:
                     continue
-                message = self.user_action_message(row)
+                chat = self.user_action_chat(row)
+                title = "Chat · " + (chat if len(chat) <= 55 else chat[:54] + "…")
+                kind = self.user_action_kind(row)
+                detail = " ".join(self.user_action_message(row).replace("\0", "").split())
                 if self.tray is not None:
-                    self.tray.showMessage(
-                        "GPT Worker · Deine Aktion nötig", message, QSystemTrayIcon.Information, 8000)
+                    message = kind + "\n" + (detail if len(detail) <= 200 else detail[:199] + "…")
+                    self.tray.showMessage(title, message, QSystemTrayIcon.Information, 8000)
                 else:
-                    self.statusBar().showMessage("Deine Aktion nötig · " + message, 15000)
+                    self.statusBar().showMessage(f"{title} | {kind} · {detail}", 15000)
                 tasks.ledger.mark_notified(row["task_id"])
 
         def closeEvent(self, event):

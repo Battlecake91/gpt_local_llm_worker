@@ -21,6 +21,7 @@ ACTIONS = frozenset({
     "CONTINUE_REQUIRED", "ERROR",
 })
 DETAIL_FIELDS = {"summary": 500, "required_input": 500, "suggested_next_step": 500}
+INPUT_KINDS = ("FILE_UPLOAD", "APPROVAL", "DECISION", "INFORMATION", "MANUAL_STEP", "OTHER")
 RISKS = ("LOW", "MEDIUM", "HIGH", "UNKNOWN")
 MAX_CONTEXT = 90000
 MAX_LAST_ANSWER = MAX_CONTEXT
@@ -71,6 +72,7 @@ class TaskDecision:
     target: str | None = None
     requires_user_approval: bool = False
     run_resolution: str | None = None
+    required_input_kind: str | None = None
 
 
 def assemble_context(messages: list[dict]) -> tuple[list[dict], bool]:
@@ -193,6 +195,10 @@ class ChatTaskClassifier:
             "action even if the assistant also says that its development work "
             "is complete. For instance, 'Phase 2 fertig; aktualisiere die GUI "
             "und teste jetzt' requires USER_INPUT_REQUIRED, not NO_ACTION. "
+            "'Vor dem Fortfahren brauche ich deine ausdrückliche Freigabe für den "
+            "vorgeschlagenen Neustart' is USER_INPUT_REQUIRED with kind APPROVAL. "
+            "A direct request for the user's permission is a pending action even "
+            "when the details to approve were discussed in earlier messages. "
             "An optional offer ('if you ever want to') or a purely explanatory "
             "description does NOT create a required task. "
             "Return CONTINUE_REQUIRED for a real progress checkpoint when work "
@@ -254,7 +260,12 @@ class ChatTaskClassifier:
             "a short German reason (max 400 chars). Explain the goal in summary "
             "and what follows in suggested_next_step. Set required_input to the "
             "specific missing decision, information or manual action for "
-            "USER_INPUT_REQUIRED, and null otherwise. Use ERROR when analysis "
+            "USER_INPUT_REQUIRED, and null otherwise. For USER_INPUT_REQUIRED set "
+            "required_input_kind to FILE_UPLOAD for uploading a file, screenshot or photo, "
+            "APPROVAL for a requested permission, DECISION for a choice, INFORMATION "
+            "for an answer or data, MANUAL_STEP for an action the user must do, or "
+            "OTHER if unclear. For all other actions set required_input_kind=null. "
+            "Use ERROR when analysis "
             "cannot be completed. For REVIEW_COMMAND return command_indices containing "
             "the IDs of the relevant complete command_candidates. Each candidate has "
             "a one-based id and its original text. Select each ID at most once. "
@@ -267,7 +278,7 @@ class ChatTaskClassifier:
         legacy = {*DETAIL_FIELDS, "commands", "risk"}
         schema = {
             "type": "object", "additionalProperties": False,
-            "required": sorted(required | extended),
+            "required": sorted(required | extended | {"required_input_kind"}),
             "properties": {
                 "action": {"type": "string", "enum": sorted(ACTIONS)},
                 "title": {"type": "string", "maxLength": 100},
@@ -277,6 +288,7 @@ class ChatTaskClassifier:
                 "github_run_url": {"type": ["string", "null"]},
                 **{key: {"type": ["string", "null"], "maxLength": limit}
                    for key, limit in DETAIL_FIELDS.items()},
+                "required_input_kind": {"type": ["string", "null"], "enum": [*INPUT_KINDS, None]},
                 "command_indices": {"type": "array", "maxItems": 32,
                                     "items": {"type": "integer", "minimum": 1, "maximum": 64}},
                 "risk": {"type": ["string", "null"], "enum": [*RISKS, None]},
@@ -313,7 +325,10 @@ class ChatTaskClassifier:
             data = json.loads(response.json()["message"]["content"])
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
             raise ClassificationError("ollama_unavailable_or_invalid_response") from exc
-        if not isinstance(data, dict) or set(data) not in (required, required | extended, required | legacy):
+        if not isinstance(data, dict):
+            raise ClassificationError("invalid_decision_schema")
+        fields = set(data) - {"required_input_kind"}
+        if fields not in (required, required | extended, required | legacy):
             raise ClassificationError("invalid_decision_schema")
         action, title, reason = data["action"], data["title"], data["reason"]
         if not isinstance(action, str) or action not in ACTIONS or not isinstance(title, str) or not 1 <= len(title.strip()) <= 100:
@@ -324,7 +339,7 @@ class ChatTaskClassifier:
             raise ClassificationError("invalid_control_character")
         title, reason = " ".join(title.split()), " ".join(reason.split())
         details = {}
-        has_details = set(data) != required
+        has_details = fields != required
         for name, limit in DETAIL_FIELDS.items():
             value = data.get(name)
             if value is not None and (not isinstance(value, str) or
@@ -407,4 +422,6 @@ class ChatTaskClassifier:
             target=target_for(matched, answer, preceding, self.allowed_hosts),
             requires_user_approval=action in {"REVIEW_COMMAND", "WAIT_GITHUB_ACTIONS"},
             run_resolution=resolution,
+            required_input_kind=(data["required_input_kind"] if action == "USER_INPUT_REQUIRED"
+                                 and data.get("required_input_kind") in INPUT_KINDS else None),
         )

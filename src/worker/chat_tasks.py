@@ -56,6 +56,13 @@ class TaskLedger:
             if "acknowledged" not in columns:
                 db.execute("ALTER TABLE chat_tasks ADD COLUMN acknowledged INTEGER NOT NULL DEFAULT 0")
                 db.execute("UPDATE chat_tasks SET acknowledged=1 WHERE notified=1")
+            if "chat_title" not in columns:
+                db.execute("ALTER TABLE chat_tasks ADD COLUMN chat_title TEXT NOT NULL DEFAULT ''")
+                db.execute("""UPDATE chat_tasks SET chat_title=COALESCE((
+                    SELECT c.title FROM chats c WHERE c.conversation_id=chat_tasks.conversation_id
+                      AND trim(c.title)<>''
+                    ORDER BY c.updated_at DESC LIMIT 1
+                ), '')""")
             # A GUI restart must not leave ANALYZING as a permanent ghost.
             db.execute("""UPDATE chat_tasks SET status='ERROR',
                 reason='analysis_interrupted', updated_at=?
@@ -69,9 +76,12 @@ class TaskLedger:
     def insert(db, tab_id: int, conversation_id: str, msg: dict) -> bool:
         cursor = db.execute("""INSERT OR IGNORE INTO chat_tasks (
             task_id,tab_id,conversation_id,message_id,answer_sha256,
-            status,updated_at,answer_text) VALUES (?,?,?,?,?,'QUEUED',?,?)""",
+            status,updated_at,answer_text,chat_title)
+            VALUES (?,?,?,?,?,'QUEUED',?,?,COALESCE((
+                SELECT title FROM chats WHERE tab_id=? AND conversation_id=?
+            ), ''))""",
             (identity(conversation_id, msg), tab_id, conversation_id, msg["message_id"],
-             msg["sha256"], time.time(), msg["text"]))
+             msg["sha256"], time.time(), msg["text"], tab_id, conversation_id))
         return cursor.rowcount == 1
 
     def retry(self, tab_id: int, conversation_id: str, msg: dict) -> bool:
@@ -102,6 +112,10 @@ class TaskLedger:
             analysis.pop(key, None)
         db.execute("""UPDATE chat_tasks SET status=?, action=?, title=?,
             reason=?, model=?, truncated=?, github_run_url=?,
+            chat_title=COALESCE((
+                SELECT c.title FROM chats c WHERE c.tab_id=chat_tasks.tab_id
+                  AND c.conversation_id=chat_tasks.conversation_id AND trim(c.title)<>''
+            ), chat_title),
             analysis_details=?, updated_at=? WHERE task_id=?""",
             (status, decision.action if decision else "",
              decision.title if decision else "",
@@ -140,13 +154,15 @@ class TaskLedger:
         placeholders = ",".join("?" for _ in actions)
         with self.lock, self.store.connect() as db:
             rows = db.execute(f"""SELECT t.task_id,t.action,t.title,t.reason,t.notified,
-                t.analysis_details,COALESCE(c.title,'') FROM chat_tasks t
+                t.analysis_details,COALESCE(NULLIF(trim(c.title),''),t.chat_title),t.conversation_id
+                FROM chat_tasks t
                 LEFT JOIN chats c ON c.tab_id=t.tab_id AND c.conversation_id=t.conversation_id
                 WHERE t.status='DONE' AND t.acknowledged=0 AND t.action IN ({placeholders})
                 ORDER BY t.rowid DESC""", actions).fetchall()
         return [{
             **json.loads(row[5]), "task_id": row[0], "action": row[1], "title": row[2],
             "reason": row[3], "notified": bool(row[4]), "chat_title": row[6],
+            "conversation_id": row[7],
         } for row in rows]
 
     def acknowledge_user_action(self, task_id: str):
