@@ -4,8 +4,8 @@ const ACTIVE = "activeTabs";
 const TOKEN = "bridgeToken";
 let inFlight = new Set();
 const syncState = new Map();
-function setSync(tabId, status, error=null, count=0) {
-  syncState.set(tabId, {status,error,messageCount:count,at:new Date().toISOString()});
+function setSync(tabId, status, error=null, count=0, captureState=null) {
+  syncState.set(tabId, {status,error,messageCount:count,captureState,at:new Date().toISOString()});
 }
 
 const ready = Promise.all([
@@ -133,7 +133,7 @@ async function reconcileTab(tabId, conversationId) {
     const data=result.snapshot;
     if(!Array.isArray(data.messages)) throw Error("invalid_snapshot_messages");
     await api("/v2/snapshot","POST",{...data,tab_id:tabId});
-    setSync(tabId,"synced",null,data.messages.length);
+    setSync(tabId,"synced",null,data.messages.length,data.capture_state);
   } catch(e) {
     setSync(tabId,"transfer_error",String(e.message||e).slice(0,150),
       result.snapshot.messages?.length||0);
@@ -216,7 +216,7 @@ chrome.runtime.onMessage.addListener((msg,sender,reply)=>{
         const data=msg.snapshot;
         if (!Array.isArray(data.messages)) return {ok:false,error:"invalid_snapshot"};
         await api("/v2/snapshot","POST",{...data,tab_id:tabId});
-        setSync(tabId,"synced",null,data.messages.length);
+        setSync(tabId,"synced",null,data.messages.length,data.capture_state);
         return {ok:true,observe:(await enabled())[tabId]===data.conversation_id};
       } catch(e) {
         setSync(tabId,"transfer_error",String(e.message||e).slice(0,150),

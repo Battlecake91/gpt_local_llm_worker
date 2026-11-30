@@ -8,8 +8,9 @@ from pathlib import Path
 
 import httpx
 import pytest
+from fastapi.testclient import TestClient
 
-from worker.chat_sync import ChatSnapshot, ChatStore
+from worker.chat_sync import ChatSnapshot, ChatStore, create_app
 from worker.chat_task_classifier import (
     ChatTaskClassifier, ClassificationError, assemble_context
 )
@@ -398,6 +399,76 @@ def test_observed_reply_requires_matching_user_and_stable_document(tmp_path, mon
     store.put(reloaded.model_copy(update={"observed_prompt_id": None}))
     now = 12
     store.put(reloaded)
+    assert store.completions() == []
+
+
+def test_accepted_snapshots_capture_a_new_appended_pair_without_browser_completion_signals(tmp_path, monkeypatch):
+    """The UI already syncs complete replies even if neither completion signal arrives."""
+    now = 0.0
+    monkeypatch.setattr("worker.chat_sync.monotonic", lambda: now)
+    store = ChatStore(tmp_path / "test.sqlite")
+    base = snapshot(reply="Gleicher Text").model_copy(update={
+        "document_nonce": "1" * 36, "capture_state": "tracking",
+    })
+    latest = snapshot(reply="Gleicher Text", suffix="2")
+    appended = base.model_copy(update={"messages": base.messages + latest.messages})
+    records = []
+    token = "test-token-for-chat-bridge".ljust(40, "x")
+    with (client_with_answer({"action":"NO_ACTION","title":"Fertig","reason":"Abgeschlossen"}, records) as client,
+          TestClient(create_app(store, token, "a" * 32)) as bridge):
+        def push(data):
+            result = bridge.post("/v2/snapshot", json=data.model_dump(),
+                                 headers={"Authorization": "Bearer " + token})
+            assert result.status_code == 200
+
+        engine = ChatTaskEngine(store, ChatTaskClassifier(profile(tmp_path), client))
+        try:
+            push(base)
+            now = 5
+            push(base)
+            engine.tick()
+            assert not engine.ledger.list()
+            push(appended)
+            now = 6
+            push(appended)
+            engine.tick()
+            assert not engine.ledger.list()
+            now = 8
+            push(appended)
+            engine.tick()
+            wait_for(lambda: engine.ledger.list() and engine.ledger.list()[0]["status"] == "DONE")
+            assert [task["message_id"] for task in engine.ledger.list()] == ["a2"]
+            now = 12
+            push(appended)
+            engine.tick()
+            assert len(records) == 1
+        finally:
+            engine.shutdown()
+
+
+@pytest.mark.parametrize("scenario", ["reload", "history_prepend", "cancelled", "changed_ancestry"])
+def test_accepted_snapshot_ancestry_does_not_capture_history_or_cancelled_replies(tmp_path, monkeypatch, scenario):
+    now = 0.0
+    monkeypatch.setattr("worker.chat_sync.monotonic", lambda: now)
+    store = ChatStore(tmp_path / "test.sqlite")
+    base = snapshot().model_copy(update={"document_nonce": "1" * 36, "capture_state": "tracking"})
+    latest = snapshot(suffix="2")
+    store.put(base)
+    now = 5
+    store.put(base)
+    candidate = base.model_copy(update={"messages": base.messages + latest.messages})
+    if scenario == "reload":
+        candidate = candidate.model_copy(update={"document_nonce": "2" * 36})
+    elif scenario == "history_prepend":
+        candidate = candidate.model_copy(update={"messages": latest.messages + base.messages})
+    elif scenario == "cancelled":
+        candidate = candidate.model_copy(update={"capture_state": "cancelled"})
+    else:
+        changed = base.messages[1].model_copy(update={"text": "Alter Turn wurde ersetzt"})
+        candidate = candidate.model_copy(update={"messages": [base.messages[0], changed] + latest.messages})
+    store.put(candidate)
+    now = 10
+    store.put(candidate)
     assert store.completions() == []
 
 

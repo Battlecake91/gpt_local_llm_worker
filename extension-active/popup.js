@@ -38,7 +38,10 @@ function updateSelection() {
   el("sync-status").textContent=!tab?.enabled ? "Überwachung nicht aktiv" :
     !sync ? "Aktiviert, aber noch keine bestätigte Synchronisierung" :
     sync.status==="synced" ?
-      "Synchronisiert: "+sync.messageCount+" Nachrichten | "+sync.at :
+      "Synchronisiert: "+sync.messageCount+" Nachrichten | "+sync.at+"\n"+
+      (sync.captureState==="tracking" ? "Automatische Analyse: Beobachtung aktiv" :
+       sync.captureState==="cancelled" ? "Automatische Analyse: Antwort abgebrochen" :
+       "Automatische Analyse: Dokument noch nicht zur Beobachtung bereit") :
     sync.status==="content_script_not_loaded" ?
       "Content-Script fehlt in diesem Tab. ChatGPT-Tab einmal neu laden, dann 'Jetzt synchronisieren'." :
     sync.status==="transfer_error" ?

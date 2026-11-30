@@ -199,6 +199,8 @@
               generation.baseline.split("\0", 2)[1] !== last.text))) {
           cancelledId = null;
           marker = signature;
+          fallbackCancelled = false;
+          cancelledPrompt = null;
         }
         if (marker === signature || generation.cancelled) {
           tailAnchor = signature;
@@ -224,6 +226,9 @@
       if (m.role === "assistant") m.complete = m.message_id !== cancelledId;
     return {conversation_id:id,title:document.title.slice(0,200),
       generating,messages:messages.map(({stable_id, turn, ...message}) => message),document_nonce:documentNonce,
+      ...(observing && document.readyState === "complete" ?
+        {capture_state: fallbackCancelled && (!cancelledPrompt || cancelledPrompt === newPrompt ||
+          cancelledPrompt === signatureOf(pairedPrompt || last)) ? "cancelled" : "tracking"} : {}),
       ...(marker === signature && messages.at(-1)?.complete ?
         {completed_message_id:messages.at(-1).message_id} : {}),
       ...(observedPrompt && last.complete && !generation && marker !== signature ?
@@ -390,12 +395,12 @@
     resetRoute();
     if (!event.isTrusted || !observing) return;
     if (event.target.closest?.(STOP)) {
-      snapshot();
+      const current = snapshot();
       if (!generation) generation = {baseline:lastSettled};
       generation.cancelled = true;
       marker = null;
       fallbackCancelled = true;
-      cancelledPrompt = newPrompt;
+      cancelledPrompt = signatureOf(current?.messages.findLast(message => message.role === "user"));
       submission = null;
       draftInput = null;
       queueSync();

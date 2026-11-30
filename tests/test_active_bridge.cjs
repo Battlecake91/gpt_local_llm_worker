@@ -45,7 +45,7 @@ function build({generating=false,conversation="abc-123", withComposer=false, ech
       getAttribute:k=>k==="data-message-id"?"new-user":null});
   }};
   const document={
-    documentElement:{},title:"Test: ChatGPT",
+    documentElement:{},title:"Test: ChatGPT",readyState:"complete",
     addEventListener:(name, fn)=>{events[name]=fn;},
     querySelector:selector=>selector.includes("#prompt-textarea") && withComposer ? composer : null,
     execCommand:(method,_unused,text)=>{
@@ -144,6 +144,15 @@ test("background tab can answer explicit snapshot request without sending a chat
   const snap=h.getSnapshot();
   assert.equal(snap.messages.length,2);
   assert.equal(h.sent.length,0);
+});
+
+test("only an opted-in loaded document advertises snapshot tracking",()=>{
+  const h=build();
+  assert.equal(h.getSnapshot().capture_state,undefined);
+  h.getSnapshot(true);
+  assert.equal(h.getSnapshot().capture_state,"tracking");
+  h.ctx.document.readyState="interactive";
+  assert.equal(h.getSnapshot().capture_state,undefined);
 });
 
 test("unsupported or unbound URLs return no snapshot",()=>{
@@ -325,6 +334,7 @@ test("a trusted Stop click cancels the pending completion and route changes rese
   const cancelled=h.getSnapshot();
   assert.equal(cancelled.completed_message_id,undefined);
   assert.equal(cancelled.messages.at(-1).complete,false);
+  assert.equal(cancelled.capture_state,"cancelled");
   h.ctx.location.href="https://chatgpt.com/c/other-123";
   assert.equal(h.getSnapshot().completed_message_id,undefined);
 });

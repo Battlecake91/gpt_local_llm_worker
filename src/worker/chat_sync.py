@@ -8,8 +8,10 @@ import sqlite3
 import threading
 import time
 from contextlib import closing, contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from time import monotonic
+from typing import Literal
 
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import JSONResponse
@@ -22,6 +24,14 @@ MAX_TEXT = 256_000
 MAX_TOTAL = 2_000_000
 STALE_SECONDS = 90
 STABLE_REPLY_SECONDS = 2.0
+Turn = tuple[str, str, str]
+
+
+@dataclass(frozen=True)
+class CaptureBaseline:
+    route: tuple[str, str]
+    tail: tuple[Turn, ...]
+    since: float
 
 
 class ChatMessage(BaseModel):
@@ -40,6 +50,7 @@ class ChatSnapshot(BaseModel):
     completed_message_id: str | None = Field(default=None, max_length=512)
     document_nonce: str | None = Field(default=None, pattern=r"^[a-f0-9-]{36}$")
     observed_prompt_id: str | None = Field(default=None, min_length=1, max_length=512)
+    capture_state: Literal["tracking", "cancelled"] | None = None
 
 
 class ChatStore:
@@ -47,6 +58,7 @@ class ChatStore:
         self.path = path
         self.lock = threading.RLock()
         self.observed_replies: dict[int, tuple[tuple, float, bool]] = {}
+        self.capture_baselines: dict[int, CaptureBaseline] = {}
         path.parent.mkdir(parents=True, exist_ok=True)
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -96,7 +108,7 @@ class ChatStore:
             raise ValueError("duplicate_message_id")
         completion = snapshot.messages[-1] if snapshot.messages else None
         if snapshot.completed_message_id is not None and (
-            snapshot.generating or completion is None or
+            snapshot.generating or snapshot.capture_state == "cancelled" or completion is None or
             completion.message_id != snapshot.completed_message_id or
             completion.role != "assistant" or not completion.complete or not completion.text.strip()
         ):
@@ -116,7 +128,9 @@ class ChatStore:
             for i, m in enumerate(snapshot.messages)
         ]
         with self.lock:
-            candidate, stabilized = self.observe_reply(snapshot, rows)
+            baseline, continuation = self.observe_continuation(snapshot, rows)
+            prompt_id = snapshot.observed_prompt_id or continuation
+            candidate, stabilized = self.observe_reply(snapshot, rows, prompt_id)
             with self.connect() as db:
                 db.execute("""INSERT INTO chats VALUES (?,?,?,?,?)
                     ON CONFLICT(tab_id) DO UPDATE SET
@@ -142,12 +156,53 @@ class ChatStore:
                 self.observed_replies[snapshot.tab_id] = candidate
             else:
                 self.observed_replies.pop(snapshot.tab_id, None)
+            if baseline is None:
+                self.capture_baselines.pop(snapshot.tab_id, None)
+            else:
+                if stabilized and continuation:
+                    baseline = CaptureBaseline(baseline.route, self.turns(rows)[-2:], monotonic())
+                self.capture_baselines[snapshot.tab_id] = baseline
 
-    def observe_reply(self, snapshot: ChatSnapshot, rows: list[tuple]):
+    @staticmethod
+    def turns(rows: list[tuple]) -> tuple[Turn, ...]:
+        return tuple((row[3], row[2], row[-1]) for row in rows)
+
+    def observe_continuation(self, snapshot: ChatSnapshot, rows: list[tuple]):
+        """Use only an append to a previously observed tail in the same document."""
+        if snapshot.capture_state is None or snapshot.document_nonce is None:
+            return None, None
+        route = (snapshot.conversation_id, snapshot.document_nonce)
+        previous = self.capture_baselines.get(snapshot.tab_id)
+        if previous and previous.route != route:
+            previous = None
+        turns = self.turns(rows)
+        if not turns or snapshot.generating or turns[-1][0] != "assistant":
+            return previous, None
+        now = monotonic()
+        tail = turns[-2:]
+        stable = (len(tail) == 2 and tail[0][0] == "user" and bool(rows[-1][5]) and
+                  not any(re.fullmatch(r"(?:user|assistant):[0-9]+", turn[1]) for turn in tail))
+        current = CaptureBaseline(route, tail, now)
+        if snapshot.capture_state == "cancelled":
+            return (current if len(tail) == 2 and tail[0][0] == "user" else previous), None
+        if not stable:
+            return previous, None
+        if previous is None or snapshot.completed_message_id is not None:
+            return current, None
+        if previous.tail == tail:
+            return previous, None
+        if turns[-4:-2] == previous.tail:
+            if now - previous.since >= STABLE_REPLY_SECONDS:
+                return previous, tail[0][1]
+            return previous, None
+        # Missing or edited ancestry starts a new baseline without a capture.
+        return current, None
+
+    def observe_reply(self, snapshot: ChatSnapshot, rows: list[tuple], prompt_id: str | None):
         """Confirm a browser-attested fresh reply over independent snapshots."""
-        if snapshot.observed_prompt_id is None:
+        if prompt_id is None or snapshot.capture_state == "cancelled":
             return None, False
-        prompt = next(row for row in rows if row[2] == snapshot.observed_prompt_id)
+        prompt = next(row for row in rows if row[2] == prompt_id)
         key = (snapshot.conversation_id, snapshot.document_nonce, prompt[2], prompt[-1],
                rows[-1][2], rows[-1][-1])
         previous = self.observed_replies.get(snapshot.tab_id)
@@ -186,6 +241,7 @@ class ChatStore:
 
     def remove_tab(self, db, tab_id: int):
         self.observed_replies.pop(tab_id, None)
+        self.capture_baselines.pop(tab_id, None)
         db.execute("""UPDATE chat_outbound SET status='FAILED', error='tab_closed_or_changed'
                     WHERE tab_id=? AND status='AWAITING_APPROVAL'""", (tab_id,))
         db.execute("DELETE FROM chat_tab_documents WHERE tab_id=?", (tab_id,))

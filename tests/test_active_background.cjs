@@ -174,12 +174,14 @@ test("nonactive chat can never trigger content script injection",async()=>{
 test("a reloaded top-frame sync resumes observation only for an opted-in conversation",async()=>{
   const h=setup();
   h.store.session.activeTabs={22:"chat-222"};
-  const snapshot={conversation_id:"chat-222",messages:[]};
+  const snapshot={conversation_id:"chat-222",messages:[],capture_state:"tracking"};
   const tab=h.tabs[1];
   const untrusted=await h.invoke({type:"ACTIVE_CHAT_SNAPSHOT",snapshot},{tab,frameId:3});
   assert.equal(untrusted.observe,undefined);
   const trusted=await h.invoke({type:"ACTIVE_CHAT_SNAPSHOT",snapshot},{tab,frameId:0});
   assert.equal(trusted.observe,true);
+  const status=await h.invoke({type:"ACTIVE_GET"});
+  assert.equal(status.tabs.find(tab=>tab.tab_id===22).sync.captureState,"tracking");
   const disabled=await h.invoke({type:"ACTIVE_CHAT_SNAPSHOT",
     snapshot:{...snapshot,conversation_id:"chat-333"}},{tab:h.tabs[2],frameId:0});
   assert.equal(disabled.observe,undefined);
