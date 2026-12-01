@@ -13,6 +13,7 @@ import shlex
 import subprocess
 import tempfile
 import threading
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -82,21 +83,40 @@ def pinned_known_hosts(config: SSHHostConfig) -> str:
     return name + " " + config.host_public_key + "\n"
 
 
-def ssh_argv(config: SSHHostConfig, known_hosts_path: Path, cwd: str, command: str) -> list[str]:
+@contextmanager
+def pinned_host_file(config: SSHHostConfig):
+    with tempfile.TemporaryDirectory(prefix="gpt-ssh-pin-") as temp_dir:
+        path = Path(temp_dir) / "known_hosts"
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="ascii") as file:
+            file.write(pinned_known_hosts(config))
+        yield path
+
+
+def ssh_argv(config: SSHHostConfig, known_hosts_path: Path, cwd: str, command: str,
+             *, interactive: bool = False) -> list[str]:
     if not known_hosts_path.is_absolute():
         raise SSHTransportError("known_hosts_path_not_absolute")
+    known_hosts = known_hosts_path.as_posix()
+    if any(char in known_hosts for char in ('"', "\r", "\n", "$", "%", "\\")):
+        raise SSHTransportError("unsupported_known_hosts_path")
+    if any(char.isspace() for char in known_hosts):
+        known_hosts = f'"{known_hosts}"'
     # -F none disables ambient per-user SSH config. Pinned key and private key
     # are passed as argv elements, never interpolated into a local shell.
     return [
-        "ssh", "-F", "none", "-T", "-p", str(config.port), "-i", str(config.identity_file),
-        "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+        "ssh", "-F", "none", *(["-tt", "-e", "none"] if interactive else ["-T"]),
+        "-p", str(config.port), "-i", str(config.identity_file),
+        "-o", "BatchMode=no" if interactive else "BatchMode=yes",
+        "-o", "StrictHostKeyChecking=yes",
         "-o", "CheckHostIP=no", "-o", "GlobalKnownHostsFile=none",
-        "-o", f"UserKnownHostsFile={known_hosts_path}",
+        "-o", f"UserKnownHostsFile={known_hosts}",
         "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
         "-o", "ForwardAgent=no", "-o", "ForwardX11=no",
         "-o", "PermitLocalCommand=no", "-o", "ClearAllForwardings=yes",
         "-o", "ControlMaster=no", "-o", "UpdateHostKeys=no",
-        "-o", "ConnectTimeout=10", "-o", "NumberOfPasswordPrompts=0",
+        "-o", "ConnectTimeout=10",
+        *(["-o", "PreferredAuthentications=publickey", "-o", "PasswordAuthentication=no",
+           "-o", "KbdInteractiveAuthentication=no"] if interactive else ["-o", "NumberOfPasswordPrompts=0"]),
         "--", f"{config.username}@{config.hostname}", remote_command(cwd, command)
     ]
 
@@ -185,9 +205,6 @@ class SSHTransport:
         config = self.hosts[host_alias]
         # Temporary known_hosts is created with restrictive permissions and
         # removed immediately after the invocation, including on failure.
-        with tempfile.TemporaryDirectory(prefix="gpt-ssh-pin-") as temp_dir:
-            path = Path(temp_dir) / "known_hosts"
-            with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="ascii") as file:
-                file.write(pinned_known_hosts(config))
+        with pinned_host_file(config) as path:
             argv = ssh_argv(config, path, cwd, command)
             return self.runner.run(argv, timeout_seconds, MAX_STREAM_BYTES)

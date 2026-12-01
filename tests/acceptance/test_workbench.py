@@ -157,6 +157,7 @@ def test_workbench_overview_chat_and_ci_in_chromium(tmp_path):
                 expect(page.get_by_text("Foto vom Typenschild hochladen", exact=True)).to_be_hidden()
                 page.get_by_role("button", name="SSH-Vorbereitung").click()
                 expect(page.get_by_text("Prüfmodus · Ausführung gesperrt")).to_be_visible()
+                expect(page.get_by_text("py -m worker.ssh_zpool_probe --help", exact=True)).to_be_visible()
                 expect(page.locator("#targets")).to_have_text("lab")
                 expect(page.get_by_role("textbox", name="Testprompt")).to_have_value(
                     re.compile("zfs list"))

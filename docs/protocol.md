@@ -120,3 +120,5 @@ Ein erkannter ZFS-Lesebefehl in einem gewöhnlichen Befehlsblock erscheint im Ch
 
 Mit `--ssh-test` steht ein separates synthetisches Ziel `ssh-test` zur Verfügung. `POST /chats/{tab_id}/{conversation_id}/ssh-test` erwartet Nachrichten-ID, Nachrichten-SHA-256 und den angezeigten Batch-SHA-256. Der bestehende Offline-Simulator verarbeitet ausschließlich `uptime`, `df -h`, `free -h` und `zfs list` als Schlüssel für feste Testdaten. Die Bestätigung gilt für dieses Testjournal und die aktuelle Nachrichtenfassung. Das Resultat trägt `mode: "MOCK_ONLY"`.
 
+Der lokale CLI-Verbindungstest `worker.ssh_zpool_probe` gehört nicht zum HTTP- oder Chat-Protokoll. Die Workbench zeigt nur den Terminal-Einstieg. Dadurch gehen Sudo-Eingabe und Probeausgabe direkt an das interaktive Terminal.
+

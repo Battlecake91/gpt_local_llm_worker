@@ -47,7 +47,7 @@ Der eingeklappte Abschnitt **Simulierte SSH-Ergebnisse** zeigt fertig persistier
 
 ### Vorbereitung eines echten SSH-Transports
 
-`worker/ssh_transport.py` definiert eine später separat zu integrierende OpenSSH-Komponente mit fest konfiguriertem Ziel, tatsächlicher Hostkey-Prüfung über den vollständigen öffentlichen Schlüssel, ohne interaktiven SSH-Agent/TTY, mit Prozess-Timeout und kombinierten Ausgabelimits. **Nicht aktiviert:** kein Live-SSH-CLI, kein produktiver Executor, keine Kopplung an Freigaben und kein Auto-Send. Die Fake-Runner-Vertragstests liegen unter `tests/test_ssh_transport.py`; für echte Verbindungen ist eine getrennte ausdrückliche Freigabe erforderlich.
+`worker/ssh_transport.py` definiert eine OpenSSH-Komponente mit fest konfiguriertem Ziel, Prüfung des vollständigen öffentlichen Hostschlüssels, Prozess-Timeout und kombinierten Ausgabelimits für den nicht interaktiven Transport. Die [lokale ZFS-Verbindungsprobe](#erster-ssh-verbindungstest-mit-sudo) verwendet dieselben Host-Pinning- und Argumentfunktionen mit einem interaktiven Terminal. Der allgemeine Transport bleibt von Chatfreigaben und automatischem Versand getrennt. Die Fake-Runner-Vertragstests liegen unter `tests/test_ssh_transport.py`.
 
 ### Approval-to-Transport Offline-Vertrag
 `worker/execution_coordinator.py` verbindet den vorhandenen Approval-Store testweise mit einem **ausschließlich simulierten** Transport. Er erzwingt erneut den vollständigen Digest, genau einen RUNNING-Claim, Stop-on-Failure und UNKNOWN nach unklarem Fehler. Er ist absichtlich **nicht** mit Brave, FastAPI, CLI oder OpenSSH verbunden; eine Mock-Freigabe und eine leicht konstruierbare Fixture-Marke sind keine produktive Autorisierung. Offline-Tests: `py -m pytest -q tests/test_execution_coordinator.py`.
@@ -143,6 +143,19 @@ Starte den Worker mit `py -m worker.chat_sync_gui --web --ssh-test` oder `py -m 
 Wähle den Testchat in der Weboberfläche und klicke nach der Vorschau auf **Probe simulieren**. Für dieselbe Antwort im selben Tab bleibt das Ergebnis im separaten Testjournal erhalten. Ein neuer Versuch beginnt mit einer neuen Chat-Antwort. Die Ausgaben stammen aus festen Testdaten. Starte den Worker wieder ohne `--ssh-test`, um den Testmodus auszuschalten.
 
 Bekannte lesende Formen von `zfs list` und `zpool status` erscheinen auch aus normalen Chat-Antworten direkt in der **SSH-Vorschau**. Eine erkannte Abfrage mit `sudo` oder `doas` zeigt mittleres Risiko und benennt die erhöhten Rechte. Zum Simulieren von `zfs list` verwendest du den strukturierten Testauftrag mit Ziel `ssh-test`.
+
+### Erster SSH-Verbindungstest mit Sudo
+
+Der lokale Prüfbefehl verwendet einen Eintrag aus einer [Zielliste mit separat verifiziertem Hostschlüssel](#ssh-host-allowlist-lokal-anlegen-noch-keine-ssh-ausführung) und den ausdrücklich gewählten SSH-Anmeldeschlüssel. Verwende für den Verbindungstest eine echte Zielliste. Die mitgelieferten Vorschauadressen unter `.invalid` sind für die Ausführung gesperrt.
+
+```powershell
+$targets = 'C:\Pfad\zu\targets.json'
+$identity = Join-Path $env:USERPROFILE '.ssh\id_ed25519_nas'
+py -m worker.ssh_zpool_probe --targets $targets --target nas --identity $identity --dry-run
+py -m worker.ssh_zpool_probe --targets $targets --target nas --identity $identity --execute
+```
+
+`--dry-run` prüft die lokale Konfiguration und baut keine Verbindung auf. `--execute` verbindet sich einmalig und führt `sudo -k -- zpool status` aus. Gib das Sudo-Passwort, falls der Server es verlangt, erst bei der Abfrage im Terminal ein. Der Exitcode und die Ausgabe stehen dort. Mit Strg+C kannst du abbrechen. Die Probe endet nach spätestens 120 Sekunden. Der Worker übernimmt weder die Eingabe noch die Ausgabe in den Chat. Der Einstieg steht auch in der Weboberfläche unter **SSH-Vorbereitung**.
 
 Auf `feature/ollama-task-classification-20261128` enthält die PySide6-GUI jetzt einen ausschließlich beratenden Ollama-Taskklassifikator und eine Aufgabenansicht. Ein neues abgeschlossenes ChatGPT-Turn wird zusammen mit dem bisher synchronisierten Gesprächskontext klassifiziert. Erkannte Fälle: `NO_ACTION`, `USER_INPUT_REQUIRED`, `WAIT_GITHUB_ACTIONS`, `REVIEW_COMMAND`. Auch `NO_ACTION` und Analysefehler bleiben nachvollziehbar gespeichert. Über **Letzte Antwort jetzt analysieren** lassen sich historische Antworten bewusst testen. Aus dem Modelloutput werden **keine Befehle, GitHub-Aktionen oder Rückmeldungen automatisch ausgeführt**.
 
