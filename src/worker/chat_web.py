@@ -1,4 +1,4 @@
-"""Loopback workbench for active chats, GitHub runs and offline SSH review."""
+"""Loopback workbench for active chats, GitHub runs and approved SSH diagnostics."""
 from __future__ import annotations
 
 import argparse
@@ -15,12 +15,12 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 import uvicorn
-from fastapi import Depends, Header, HTTPException
+from fastapi import Depends, Header, HTTPException, Request
 from fastapi.responses import FileResponse
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 
 from worker.chat_runtime import ChatRuntime, add_worker_options, start_runtime
-from worker.chat_outbound import OutboxError
+from worker.chat_outbound import MAX_DRAFT, OutboxError
 from worker.approval_state import ApprovalStateError
 from worker.chat_sync import create_app
 from worker.chat_tasks import identity
@@ -29,8 +29,9 @@ from worker.ollama_analysis import command_sources
 from worker.github_run_monitor import GitHubMonitorError
 from worker.operator_hosts import parse_public_host_key
 from worker.ssh_protocol import InvalidSSHRequest, parse_ssh_request
+from worker.ssh_chat_diagnostics import ALIASES, diagnostic_commands
 from worker.ssh_rehearsal import SSH_BATCH_KIND, TEST_ALIAS, TEST_PROMPT
-from worker.ssh_transport import HOST_RE, USER_RE
+from worker.ssh_transport import HOST_RE, USER_RE, SSHTransportError
 from worker.task_dashboard import ACTION_LABELS, task_view
 
 
@@ -62,6 +63,29 @@ class AcknowledgeActions(BaseModel):
 
 class SSHTestAction(AnswerSelection):
     batch_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class DraftAction(AnswerSelection):
+    text: str = Field(min_length=1, max_length=MAX_DRAFT)
+
+
+class DiagnosticAction(AnswerSelection):
+    target: Literal["nas", "backup-nas", "vserver"]
+    command_id: str = Field(pattern=r"^[a-f0-9]{64}$")
+    confirmation: str = Field(pattern=r"^[a-f0-9-]{36}$")
+    password: SecretStr = Field(default=SecretStr(""), max_length=1024)
+
+
+async def parse_diagnostic_action(request: Request) -> DiagnosticAction:
+    # FastAPI's default validation response includes the original invalid input.
+    # This route must never echo back a password, even on malformed requests.
+    body = await request.body()
+    try:
+        if len(body) <= 8192:
+            return DiagnosticAction.model_validate_json(body)
+    except ValidationError:
+        pass
+    raise HTTPException(422, "invalid_ssh_confirmation")
 
 
 def ssh_preview(message, targets, *, rehearsal=None, task_id=None, tab_id=None):
@@ -209,13 +233,57 @@ def mount_workbench(app, runtime: ChatRuntime, port: int) -> str:
                 view["headline"] = "SSH-Auftrag zur Prüfung" if "error" not in preview else "SSH-Auftrag prüfen"
                 view["next_step"] = "Ziel, Befehle und Risikostufen stehen in der SSH-Vorschau."
         suggestion = outbox.suggested_reply(tab_id, conversation_id, answer["message_id"], answer["sha256"]) if current else None
+        diagnostics = runtime.diagnostics
+        command_options = diagnostic_commands(answer["text"], runtime.targets) if diagnostics and current else {}
+        draft = outbox.latest(tab_id, conversation_id, answer["message_id"], answer["sha256"]) if current else None
         return {
             "title": chat["title"], "online": chat["online"], "current": current,
             "view": view, "answer": answer, "messages": messages[-20:], "task": task,
             "ssh": preview,
             "auto_reply": outbox.auto_enabled(conversation_id), "reply_suggestion": suggestion,
             "reply_history": outbox.fixed_reply_history(conversation_id), "pull_result": pull_result,
+            "draft_status": draft["status"] if draft else None,
+            "diagnostic_commands": list(command_options.values()),
+            "diagnostic_targets": [
+                {"alias": alias, "destination": f"{host.username}@{host.hostname}:{host.port}" if host else None}
+                for alias, host in ((alias, diagnostics.hosts.get(alias)) for alias in ALIASES)
+            ] if command_options else [],
         }
+
+    @app.post("/workbench/api/chats/{tab_id}/{conversation_id}/draft", dependencies=auth)
+    def create_draft(tab_id: int, conversation_id: str, action: DraftAction):
+        with runtime_store.lock:
+            selected_answer(tab_id, conversation_id, action)
+            try:
+                if runtime.bridge_token in action.text or token in action.text:
+                    raise OutboxError("possible_secret")
+                outbox.create(tab_id, conversation_id, action.message_id, action.sha256, action.text)
+            except OutboxError as exc:
+                raise HTTPException(409, str(exc)) from exc
+        return {"ok": True}
+
+    @app.post("/workbench/api/chats/{tab_id}/{conversation_id}/ssh-diagnostic", dependencies=auth)
+    def run_diagnostic(tab_id: int, conversation_id: str,
+                       action: Annotated[DiagnosticAction, Depends(parse_diagnostic_action)]):
+        diagnostics = runtime.diagnostics
+        if not diagnostics or action.target not in diagnostics.hosts:
+            raise HTTPException(404, "ssh_target_unavailable")
+        with runtime_store.lock:
+            answer = selected_answer(tab_id, conversation_id, action)
+            proposal = diagnostic_commands(answer["text"], runtime.targets).get(action.command_id)
+            if not proposal:
+                raise HTTPException(409, "ssh_command_changed")
+            try:
+                diagnostics.reserve(action.confirmation)
+            except SSHTransportError as exc:
+                raise HTTPException(409, str(exc)) from exc
+        try:
+            text = diagnostics.execute(action.target, proposal, action.password.get_secret_value())
+        except (SSHTransportError, OSError):
+            raise HTTPException(409, "ssh_diagnostic_failed") from None
+        with runtime_store.lock:
+            selected_answer(tab_id, conversation_id, action)
+        return {"text": text}
 
     @app.post("/workbench/api/chats/{tab_id}/{conversation_id}/auto-reply", dependencies=auth)
     def set_auto_reply(tab_id: int, conversation_id: str, setting: AutoReplySetting):

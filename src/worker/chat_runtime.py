@@ -13,7 +13,10 @@ from worker.github_run_monitor import GitHubRunMonitor
 from worker.github_task_links import TaskRunLinks
 from worker.live_approval import LiveTargetBinding
 from worker.operator_review_gui import load_local_targets
+from worker.operator_ssh_import import inspect_alias
+from worker.ssh_chat_diagnostics import ALIASES, ChatDiagnostics
 from worker.ssh_rehearsal import SSHRehearsal, TEST_ALIAS, TEST_TARGET
+from worker.ssh_transport import SSHHostConfig
 
 
 def add_worker_options(parser):
@@ -27,6 +30,9 @@ def add_worker_options(parser):
     parser.add_argument("--ollama-profiles", type=Path, default=data_directory / "ollama-profiles.json")
     parser.add_argument("--targets", type=Path, help="Local SSH allowlist for advisory review")
     parser.add_argument("--ssh-test", action="store_true", help="Enable offline SSH rehearsal in the workbench")
+    parser.add_argument("--ssh-live-target", action="append", nargs=3, default=[],
+                        metavar=("ALIAS", "FINGERPRINT", "IDENTITY"),
+                        help="Enable manually approved read-only SSH for a verified OpenSSH alias")
     parser.add_argument("--manual-github", action="store_true", help="Require per-run approval")
 
 
@@ -40,6 +46,7 @@ class ChatRuntime:
     bridge_token: str
     targets: dict[str, LiveTargetBinding]
     ssh_test: SSHRehearsal | None = None
+    diagnostics: ChatDiagnostics | None = None
 
     def tick(self):
         self.tasks.tick()
@@ -72,6 +79,16 @@ def start_runtime(args, parser) -> ChatRuntime:
         parser.error("Bridge-Konfiguration: " + str(exc))
     try:
         targets = load_local_targets(args.targets) if args.targets else {}
+        live_hosts = {}
+        for alias, fingerprint, identity_file in args.ssh_live_target:
+            if alias not in ALIASES or alias in live_hosts:
+                raise ValueError(f"Unzulässiger oder mehrfach konfigurierter Alias {alias}")
+            target = inspect_alias(alias, fingerprint)
+            if target.hostname.casefold().rstrip(".").endswith(".invalid"):
+                raise ValueError(f"Synthetisches Ziel {alias}")
+            live_hosts[alias] = SSHHostConfig(alias, target.hostname, target.username, target.port,
+                                              Path(identity_file).expanduser(), target.host_public_key)
+            targets[alias] = target
     except (ValueError, OSError) as exc:
         parser.error("SSH-Zielliste: " + str(exc))
     store = ChatStore(args.db)
@@ -89,4 +106,5 @@ def start_runtime(args, parser) -> ChatRuntime:
                            direct_recovery=None if args.manual_github else links.recover_current)
     if not args.manual_github:
         monitor.poll_chat_ci = links.poll_chat_ci
-    return ChatRuntime(store, tasks, monitor, links, extension_id, bridge_token, targets, ssh_test)
+    return ChatRuntime(store, tasks, monitor, links, extension_id, bridge_token, targets, ssh_test,
+                       ChatDiagnostics(live_hosts) if live_hosts else None)

@@ -16,7 +16,9 @@ from worker.github_run_monitor import GitHubRunMonitor
 from worker.github_task_links import TaskRunLinks
 from worker.live_approval import LiveTargetBinding
 from worker.ssh_protocol import parse_ssh_request
+from worker.ssh_chat_diagnostics import ChatDiagnostics
 from worker.ssh_rehearsal import SSHRehearsal, TEST_TARGET
+from worker.ssh_transport import SSHHostConfig, SSHRunResult
 
 ORIGIN = "http://127.0.0.1:8766"
 API = "/workbench/api"
@@ -45,12 +47,64 @@ def worker(tmp_path):
             runtime.close()
 
 
-def snapshot(store, text, *, conversation_id="test-chat", generating=False, complete=True):
+def snapshot(store, text, *, conversation_id="test-chat", generating=False, complete=True, document_nonce=None):
     store.put(ChatSnapshot(
         tab_id=5, conversation_id=conversation_id, title="NAS-Prüfung", generating=generating,
+        document_nonce=document_nonce,
         messages=[ChatMessage(role="assistant", message_id="answer-1", text=text, complete=complete)],
     ))
     return store.messages(5)[0]
+
+
+def test_confirmed_ssh_result_becomes_manually_reviewable_draft(worker, tmp_path):
+    runtime, client, headers = worker
+    identity_file = tmp_path / "identity"
+    identity_file.touch()
+    key, _ = fixture_key_and_fingerprint()
+    calls = []
+
+    class Runner:
+        def run(self, argv, timeout, limit, *, stdin_data):
+            calls.append(argv)
+            assert stdin_data == b"test-password\n" and timeout == 30 and limit == 6200
+            assert "test-password" not in repr(argv)
+            return SSHRunResult(0, "pool: storage\r\nstate: ONLINE\n", "test-password\n", False, False)
+
+    runtime.diagnostics = ChatDiagnostics({
+        "backup-nas": SSHHostConfig("backup-nas", "backup.example.test", "operator", 22, identity_file, key),
+    }, Runner())
+    text = '```bash\nssh -t operator@nas "sudo zpool status"\n```'
+    answer = snapshot(runtime.store, text, document_nonce="1" * 36)
+    detail = client.get(DETAIL, headers=headers).json()
+    [command] = detail["diagnostic_commands"]
+    assert command["source"] == 'ssh -t operator@nas "sudo zpool status"'
+    assert [(row["alias"], bool(row["destination"])) for row in detail["diagnostic_targets"]] == [
+        ("nas", False), ("backup-nas", True), ("vserver", False)]
+    origin = {"message_id": answer["message_id"], "sha256": answer["sha256"]}
+    action = {**origin, "target": "backup-nas", "command_id": command["id"],
+              "confirmation": "2" * 36, "password": "test-password"}
+    endpoint = DETAIL + "/ssh-diagnostic"
+    assert client.post(endpoint, json=action).status_code == 401
+    bad = client.post(endpoint, headers=headers, json={**action, "target": "invalid"})
+    assert bad.status_code == 422 and "test-password" not in bad.text
+    assert client.post(endpoint, headers=headers, json={**action, "target": "nas"}).status_code == 404
+    assert client.post(endpoint, headers=headers, json={**action, "command_id": "0" * 64}).status_code == 409
+    assert calls == []
+    result = client.post(endpoint, headers=headers, json=action)
+    assert result.status_code == 200
+    assert calls[0][-2:] == ["operator@backup.example.test", "cd -- / && sudo -k -S -p '' -- zpool status"]
+    assert client.post(endpoint, headers=headers, json=action).status_code == 409
+    assert len(calls) == 1
+    output = result.json()["text"]
+    assert "state: ONLINE" in output and "test-password" not in output
+    assert runtime.store.outbox.pending(5, "test-chat") is None
+    assert client.post(DETAIL + "/draft", headers=headers, json={**origin, "text": output}).status_code == 200
+    assert runtime.store.outbox.pending(5, "test-chat")["text"] == output
+    assert client.get(DETAIL, headers=headers).json()["draft_status"] == "AWAITING_APPROVAL"
+    snapshot(runtime.store, "```bash\nzpool status -c ./script\n```", document_nonce="1" * 36)
+    assert client.get(DETAIL, headers=headers).json()["diagnostic_commands"] == []
+    assert client.post(endpoint, headers=headers, json={**action, "confirmation": "3" * 36}).status_code == 409
+    assert len(calls) == 1
 
 
 def test_workbench_scope_host_and_origin(worker):

@@ -159,6 +159,18 @@ py -m worker.ssh_zpool_probe --target nas --identity $identity --host-fingerprin
 
 Mit einer bereits [eingerichteten Zielliste](#ssh-host-allowlist-lokal-anlegen-noch-keine-ssh-ausführung) kannst du alternativ `--targets` mit deren absolutem Dateipfad angeben. Die Vorschauadressen unter `.invalid` sind für die echte Ausführung gesperrt.
 
+### SSH-Diagnose und Antwortentwurf im Worker
+
+Starte für die bestätigte Live-Diagnose die Weboberfläche mit dem bereits geprüften Fingerprint. Wiederhole `--ssh-live-target ALIAS FINGERPRINT IDENTITÄT` für vorhandene Ziele aus `nas`, `backup-nas` und `vserver`. Jeder Fingerprint muss zum ED25519-Schlüssel des jeweiligen OpenSSH-Alias passen. Der Anmeldeschlüssel muss für diesen nicht interaktiven SSH-Login nutzbar sein.
+
+```powershell
+py -m worker.chat_sync_gui --web --ssh-live-target nas $fingerprint $identity
+```
+
+Wähle einen synchronisierten Chat. Unter **SSH-Diagnose** stehen der extrahierte Originalbefehl und die Zielauswahl. Unterstützt sind zunächst bekannte lesende Formen von `zpool status` und `zfs list` sowie `uptime`, `df -h` und `free -h`. Bei einem erkannten `sudo` kannst du das Passwort im lokalen geschützten Eingabefeld eingeben. Bestätige den angezeigten Befehl und das Ziel mit **SSH-Befehl ausführen**. Wenn das Ziel ein TTY für Sudo verlangt, verwende bis zur Live-Abnahme weiterhin den Terminaltest.
+
+Das Ergebnis erscheint in **Antwort an ChatGPT** als bearbeitbarer Text. Bei einem vorhandenen Text kannst du die Ausgabe bewusst anhängen. Das Eingabefeld lässt sich auch für eine frei geschriebene Antwort verwenden. Klicke **Entwurf an Bridge übergeben**. Öffne im Zielchat in der Erweiterung **Worker-Entwurf anzeigen** und bestätige den Versand. Der erste Stand überträgt Text. Dateianhänge sind für einen späteren Schritt vorgesehen. Starte zum Abschalten der Live-Diagnose den Worker ohne `--ssh-live-target`.
+
 Auf `feature/ollama-task-classification-20261128` enthält die PySide6-GUI jetzt einen ausschließlich beratenden Ollama-Taskklassifikator und eine Aufgabenansicht. Ein neues abgeschlossenes ChatGPT-Turn wird zusammen mit dem bisher synchronisierten Gesprächskontext klassifiziert. Erkannte Fälle: `NO_ACTION`, `USER_INPUT_REQUIRED`, `WAIT_GITHUB_ACTIONS`, `REVIEW_COMMAND`. Auch `NO_ACTION` und Analysefehler bleiben nachvollziehbar gespeichert. Über **Letzte Antwort jetzt analysieren** lassen sich historische Antworten bewusst testen. Aus dem Modelloutput werden **keine Befehle, GitHub-Aktionen oder Rückmeldungen automatisch ausgeführt**.
 
 Unter Windows mit vorhandener neuer Erweiterung:

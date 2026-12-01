@@ -19,7 +19,9 @@ from worker.chat_web import create_web_app
 from worker.github_run_monitor import GitHubRunMonitor
 from worker.github_task_links import TaskRunLinks
 from worker.live_approval import LiveTargetBinding
+from worker.ssh_chat_diagnostics import ChatDiagnostics
 from worker.ssh_rehearsal import SSHRehearsal, TEST_TARGET
+from worker.ssh_transport import SSHHostConfig, SSHRunResult
 
 playwright = pytest.importorskip("playwright.sync_api")
 pytestmark = pytest.mark.acceptance
@@ -57,9 +59,20 @@ def test_workbench_overview_chat_and_ci_in_chromium(tmp_path):
         tasks = ChatTaskEngine(store, classifier)
         public_key = base64.b64encode(b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20" + bytes(range(32))).decode("ascii")
         target = LiveTargetBinding("lab", "lab.example.invalid", 22, "operator", "ssh-ed25519 " + public_key)
+        key_file = tmp_path / "identity"
+        key_file.touch()
+
+        class FixtureDiagnosticsRunner:
+            def run(self, argv, timeout, limit, *, stdin_data):
+                assert stdin_data == b"fixture-password\n"
+                return SSHRunResult(0, "pool: fixture\nstate: ONLINE\n", "", False, False)
+
+        diagnostics = ChatDiagnostics({
+            "nas": SSHHostConfig("nas", "nas.example.test", "operator", 22, key_file, target.host_public_key),
+        }, FixtureDiagnosticsRunner())
         runtime = ChatRuntime(store, tasks, monitor, TaskRunLinks(store, monitor), "a" * 32, "b" * 64,
                               {target.host_id: target, TEST_TARGET.host_id: TEST_TARGET},
-                              SSHRehearsal(tmp_path / "ssh-test.sqlite3"))
+                              SSHRehearsal(tmp_path / "ssh-test.sqlite3"), diagnostics)
         seed(runtime, 5, "receipt", "Hardware-Abnahme", "<img src=x onerror=alert(1)>",
              TaskDecision("USER_INPUT_REQUIRED", "Typenschild fehlt", "Foto fehlt", "fixture", False,
                           required_input="Foto vom Typenschild hochladen", required_input_kind="FILE_UPLOAD"))
@@ -93,7 +106,7 @@ def test_workbench_overview_chat_and_ci_in_chromium(tmp_path):
         seed(runtime, 10, "ssh-probe", "SSH-Probe", probe_text, classifier.classify([probe_message]))
         zfs = 'ssh -t operator@nas "sudo zfs list -t all -o name,used,avail -s name"'
         seed(runtime, 11, "zfs", "ZFS-Diagnose", f"```bash\n{zfs}\n```",
-             TaskDecision("NO_ACTION", "Analyse fertig", "", "fixture", False))
+             TaskDecision("NO_ACTION", "Analyse fertig", "", "fixture", False), paired=True)
         listener.bind(("127.0.0.1", 0))
         listener.listen()
         port = listener.getsockname()[1]
@@ -167,11 +180,22 @@ def test_workbench_overview_chat_and_ci_in_chromium(tmp_path):
                 expect(preview.get_by_text(zfs, exact=True)).to_be_visible()
                 expect(preview.get_by_text("Mittleres Risiko", exact=True)).to_be_visible()
                 expect(preview.get_by_role("button", name="Probe simulieren")).to_have_count(0)
+                page.get_by_role("combobox", name="SSH-Ziel").select_option("nas")
+                page.get_by_label("Sudo-Passwort").fill("fixture-password")
+                page.once("dialog", lambda dialog: dialog.accept())
+                page.get_by_role("button", name="SSH-Befehl ausführen").click()
+                editor = page.get_by_role("textbox", name="Nachricht")
+                expect(editor).to_have_value(re.compile("pool: fixture"))
+                assert runtime.store.outbox.pending(11, "zfs") is None
+                editor.fill(editor.input_value() + "\nBitte auswerten.")
+                page.get_by_role("button", name="Entwurf an Bridge übergeben").click()
+                expect(page.get_by_text("Entwurf wartet im Bridge-Popup auf Bestätigung.")).to_be_visible()
+                assert runtime.store.outbox.pending(11, "zfs")["text"].endswith("Bitte auswerten.")
                 page.get_by_role("button", name="SSH-Testsystem").click()
                 expect(page.get_by_role("heading", name="SSH-Auftrag zur Prüfung")).to_be_visible()
                 expect(page.get_by_text("operator@lab.example.invalid:22", exact=True)).to_be_visible()
                 expect(page.get_by_text("Niedriges Risiko", exact=True)).to_be_visible()
-                expect(page.get_by_text("uptime", exact=True)).to_be_visible()
+                expect(preview.get_by_text("uptime", exact=True)).to_be_visible()
                 page.get_by_text("Prüfsummen", exact=True).click()
                 expect(page.get_by_text("Batch SHA-256", exact=False)).to_be_visible()
                 assert page.get_by_role("button", name="Ausführen", exact=True).count() == 0

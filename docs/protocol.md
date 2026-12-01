@@ -122,3 +122,5 @@ Mit `--ssh-test` steht ein separates synthetisches Ziel `ssh-test` zur Verfügun
 
 Der lokale CLI-Verbindungstest `worker.ssh_zpool_probe` gehört nicht zum HTTP- oder Chat-Protokoll. Die Workbench zeigt nur den Terminal-Einstieg. Dadurch gehen Sudo-Eingabe und Probeausgabe direkt an das interaktive Terminal.
 
+Bei konfigurierten Live-Diagnosezielen enthält das aktuelle Chat-Detail passende `diagnostic_commands` und die verfügbaren Ziele. `POST /chats/{tab_id}/{conversation_id}/ssh-diagnostic` verlangt Nachrichten-ID und -SHA, Befehls-ID, Zielalias und eine einmalige Bestätigungs-ID für diese Worker-Sitzung. Ein nur für die Ausführung benötigtes Sudo-Passwort wird kurzzeitig im lokalen Request übertragen. Der aktuelle Ursprung wird vor und nach der Ausführung geprüft. Die Route liefert reinen Text. Sie erzeugt keinen Outbox-Eintrag. Erst `POST /chats/{tab_id}/{conversation_id}/draft` übernimmt den bearbeiteten Text als `AWAITING_APPROVAL`. Der bestehende Bridge-Ablauf bestätigt die Zustellung.
+

@@ -52,6 +52,15 @@
           <article id="task" class="card" aria-label="Aktuelle Aufgabe"></article>
           <div class="stack">
             <section id="chat-ssh" class="card" aria-label="SSH-Vorschau" hidden></section>
+            <section id="chat-diagnostic" class="card" aria-label="SSH-Diagnose" hidden></section>
+            <section id="chat-composer" class="card" aria-label="Antwort an ChatGPT">
+              <h2>Antwort an ChatGPT</h2>
+              <label for="chat-draft">Nachricht</label>
+              <textarea id="chat-draft" rows="6" maxlength="8000" spellcheck="false"></textarea>
+              <div id="ssh-draft-result" hidden></div>
+              <p id="chat-draft-status" class="meta">Bestätige die Übergabe anschließend im Bridge-Popup.</p>
+              <button id="submit-chat-draft" type="button" class="primary" disabled>Entwurf an Bridge übergeben</button>
+            </section>
             <details id="history" class="card">
               <summary>Chatverlauf</summary>
               <div id="turns"></div>

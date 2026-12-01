@@ -128,14 +128,15 @@ def _decode(value: bytes) -> str:
 
 
 class OpenSSHRunner:
-    """Streaming bounded subprocess adapter. Not invoked by the live application."""
+    """Streaming bounded subprocess adapter with optional one-shot stdin."""
 
-    def run(self, argv: list[str], timeout_seconds: int, max_output_bytes: int) -> SSHRunResult:
+    def run(self, argv: list[str], timeout_seconds: int, max_output_bytes: int,
+            *, stdin_data: bytes | None = None) -> SSHRunResult:
         if type(timeout_seconds) is not int or not 1 <= timeout_seconds <= 300:
             raise SSHTransportError("invalid_timeout")
         if type(max_output_bytes) is not int or not 1 <= max_output_bytes <= MAX_STREAM_BYTES:
             raise SSHTransportError("invalid_output_limit")
-        process = subprocess.Popen(argv, stdin=subprocess.DEVNULL,
+        process = subprocess.Popen(argv, stdin=subprocess.PIPE if stdin_data is not None else subprocess.DEVNULL,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                    shell=False)
         buffers = [bytearray(), bytearray()]
@@ -169,6 +170,12 @@ class OpenSSHRunner:
                    threading.Thread(target=consume, args=(process.stderr, 1), daemon=True)]
         for reader in readers:
             reader.start()
+        if stdin_data is not None:
+            try:
+                with process.stdin as stream:
+                    stream.write(stdin_data)
+            except BrokenPipeError:
+                pass
         timed_out = False
         try:
             process.wait(timeout=timeout_seconds)

@@ -2,6 +2,7 @@
 import base64
 import io
 import subprocess
+import sys
 import tempfile
 from unittest.mock import patch
 import unittest
@@ -125,6 +126,13 @@ class SSHTransportTests(unittest.TestCase):
         self.assertTrue(result.truncated)
         self.assertLessEqual(len(result.stdout.encode()) + len(result.stderr.encode()), 1024)
         self.assertTrue(fake.killed)
+
+    def test_runner_supplies_one_line_via_stdin_and_closes_pipe(self):
+        argv = [sys.executable, "-c",
+                "import sys; assert sys.stdin.buffer.read() == b'fixture\\n'; print('stdin closed')"]
+        result = OpenSSHRunner().run(argv, 5, 1024, stdin_data=b"fixture\n")
+        self.assertEqual(result.exit_code, 0)
+        self.assertEqual(result.stdout.strip(), "stdin closed")
 
     def test_utf8_boundary_never_expands_bounded_output(self):
         from worker.ssh_transport import _decode

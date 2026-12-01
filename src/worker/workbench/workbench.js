@@ -19,6 +19,8 @@ let detailKey = "";
 let refreshing = false;
 let refreshAgain = false;
 let sessionRequired = false;
+let draftContext = null;
+let diagnosticKey = "";
 
 function node(tag, value, className) {
   const element = document.createElement(tag);
@@ -46,8 +48,20 @@ async function request(path, body) {
     sessionStorage.removeItem(sessionKey);
     throw new Error("Öffne den aktuellen Startlink des Workers.");
   }
-  if (response.status === 404) throw new Error("Der Chat ist nicht mehr in der Bridge verfügbar.");
-  if (response.status === 409) throw new Error("Die Aufgabe hat sich geändert. Prüfe den aktuellen Stand.");
+  if ([404, 409].includes(response.status)) {
+    const detail = (await response.json()).detail;
+    const explanation = {
+      chat_not_found: "Der Chat ist nicht mehr in der Bridge verfügbar.",
+      existing_draft: "Für diesen Chat wartet schon ein Entwurf im Bridge-Popup.",
+      origin_unavailable: "Aktiviere und synchronisiere den Ziel-Chat in der Bridge.",
+      possible_secret: "Prüfe die Nachricht auf Zugangsdaten.",
+      invalid_draft_text: "Prüfe Länge und Inhalt der Nachricht.",
+      ssh_diagnostic_failed: "Die SSH-Diagnose konnte nicht gestartet werden. Prüfe Ziel und Sudo-Passwort.",
+      ssh_already_confirmed: "Diese Freigabe wurde bereits verarbeitet.",
+      ssh_target_unavailable: "Dieses SSH-Ziel ist nicht eingerichtet.",
+    }[detail];
+    throw new Error(explanation || "Die Aufgabe hat sich geändert. Prüfe den aktuellen Stand.");
+  }
   if (!response.ok) throw new Error("Die Anfrage konnte nicht abgeschlossen werden.");
   return response.json();
 }
@@ -85,7 +99,16 @@ function link(url, label) {
 }
 
 function select(page, chat = null) {
+  if (selection?.conversation_id !== chat?.conversation_id || selection?.tab_id !== chat?.tab_id) {
+    byId("chat-draft").value = "";
+    byId("ssh-draft-result").hidden = true;
+    byId("ssh-draft-result").replaceChildren();
+  }
   selection = chat;
+  draftContext = null;
+  diagnosticKey = "";
+  byId("submit-chat-draft").disabled = true;
+  byId("chat-diagnostic").hidden = true;
   detailKey = "";
   report("");
   byId("overview").hidden = page !== "overview";
@@ -310,6 +333,125 @@ function riskLabel(risk) {
   return {LOW: "Niedriges Risiko", MEDIUM: "Mittleres Risiko", HIGH: "Hohes Risiko", UNKNOWN: "Risiko ungeklärt"}[risk] || "Risiko ungeklärt";
 }
 
+function updateDraftButton() {
+  byId("submit-chat-draft").disabled = !draftContext?.available || !byId("chat-draft").value.trim();
+}
+
+function renderComposer(detail, endpoint) {
+  const answer = detail.answer;
+  const pending = ["AWAITING_APPROVAL", "READY", "SENDING"].includes(detail.draft_status);
+  draftContext = detail.current && answer ? {
+    endpoint, message_id: answer.message_id, sha256: answer.sha256, available: !pending,
+  } : null;
+  const status = {SENT: "Der frühere Entwurf wurde im Chat zugestellt.",
+    FAILED: "Der frühere Entwurf konnte nicht zugestellt werden.",
+    CANCELLED: "Der frühere Entwurf wurde verworfen."}[detail.draft_status];
+  byId("chat-draft-status").textContent = pending
+    ? "Entwurf wartet im Bridge-Popup auf Bestätigung."
+    : draftContext ? status || "Bestätige den Versand anschließend im Bridge-Popup."
+      : "Zum Übergeben braucht der Chat eine aktuelle abgeschlossene Antwort.";
+  updateDraftButton();
+}
+
+function putSshResult(text) {
+  const editor = byId("chat-draft");
+  if (!editor.value.trim()) {
+    editor.value = text;
+    updateDraftButton();
+    return;
+  }
+  const container = byId("ssh-draft-result");
+  container.hidden = false;
+  container.replaceChildren(node("pre", text), button("SSH-Ausgabe an Entwurf anhängen", () => {
+    const combined = editor.value + "\n\n" + text;
+    if (combined.length > editor.maxLength) {
+      report("Kürze den Entwurf vor dem Anhängen.");
+      return;
+    }
+    editor.value = combined;
+    container.hidden = true;
+    container.replaceChildren();
+    updateDraftButton();
+  }));
+}
+
+function renderDiagnostics(detail, endpoint) {
+  const section = byId("chat-diagnostic");
+  const commands = detail.diagnostic_commands;
+  const targets = detail.diagnostic_targets;
+  const key = JSON.stringify([endpoint, detail.answer?.sha256, commands, targets]);
+  if (key === diagnosticKey) return;
+  diagnosticKey = key;
+  section.replaceChildren();
+  section.hidden = !commands.length;
+  if (!commands.length) return;
+
+  const source = node("pre");
+  const command = node("select");
+  command.setAttribute("aria-label", "Befehl");
+  commands.forEach((entry, index) => {
+    const option = node("option", (entry.sudo ? "sudo " : "") + entry.command);
+    option.value = index;
+    command.append(option);
+  });
+  const target = node("select");
+  target.setAttribute("aria-label", "SSH-Ziel");
+  target.append(node("option", "Ziel auswählen"));
+  target.options[0].value = "";
+  targets.forEach(({alias, destination}) => {
+    const option = node("option", destination ? alias + " · " + destination : alias + " · nicht eingerichtet");
+    option.value = alias;
+    option.disabled = !destination;
+    target.append(option);
+  });
+  const password = node("input");
+  password.type = "password";
+  password.autocomplete = "off";
+  password.maxLength = 1024;
+  const passwordLabel = node("label", "Sudo-Passwort");
+  passwordLabel.append(password);
+  let running = false;
+  const run = button("SSH-Befehl ausführen", async () => {
+    const selected = commands[Number(command.value)];
+    const destination = target.options[target.selectedIndex].text;
+    if (!confirm(destination + "\n\n" + selected.execution + "\n\nAusführen?")) return;
+    const origin = draftContext;
+    const chosenChat = selection;
+    if (!origin || origin.endpoint !== endpoint) return;
+    const secret = password.value;
+    password.value = "";
+    running = true;
+    update();
+    try {
+      const result = await request(endpoint + "/ssh-diagnostic", {
+        message_id: origin.message_id, sha256: origin.sha256, target: target.value,
+        command_id: selected.id, confirmation: crypto.randomUUID(), password: secret,
+      });
+      if (selection === chosenChat && draftContext?.sha256 === origin.sha256) {
+        putSshResult(result.text);
+        report("SSH-Ausgabe steht im Antwortentwurf.");
+      }
+    } catch (error) {
+      if (selection === chosenChat) report(error.message);
+    } finally {
+      running = false;
+      update();
+    }
+  }, true);
+  function update() {
+    const selected = commands[Number(command.value)];
+    source.textContent = selected.source;
+    passwordLabel.hidden = !selected.sudo;
+    run.disabled = running || !target.value || (selected.sudo && !password.value);
+    target.disabled = command.disabled = password.disabled = running;
+  }
+  command.addEventListener("change", () => { password.value = ""; update(); });
+  target.addEventListener("change", () => { password.value = ""; update(); });
+  password.addEventListener("input", update);
+  update();
+  section.append(node("h2", "SSH-Diagnose"), command, source, target, passwordLabel, run);
+}
+
 function renderDetail(detail, endpoint) {
   const view = detail.view;
   byId("chat-title").textContent = detail.title || "Unbenannter Chat";
@@ -375,6 +517,8 @@ function renderDetail(detail, endpoint) {
   }));
   byId("history").hidden = !detail.messages.length;
   renderSsh(detail.ssh, answer, endpoint);
+  renderComposer(detail, endpoint);
+  renderDiagnostics(detail, endpoint);
 }
 
 async function refresh() {
@@ -416,6 +560,27 @@ async function refresh() {
 
 byId("open-overview").addEventListener("click", () => select("overview"));
 byId("open-ssh").addEventListener("click", () => select("ssh"));
+byId("chat-draft").addEventListener("input", updateDraftButton);
+byId("submit-chat-draft").addEventListener("click", async () => {
+  const origin = draftContext;
+  const chat = selection;
+  const editor = byId("chat-draft");
+  const text = editor.value;
+  if (!origin?.available || !text.trim()) return;
+  origin.available = false;
+  updateDraftButton();
+  try {
+    await request(origin.endpoint + "/draft", {message_id: origin.message_id, sha256: origin.sha256, text});
+    if (selection === chat && editor.value === text) editor.value = "";
+    if (selection === chat) report("Entwurf angelegt. Öffne das Bridge-Popup und bestätige den Versand.");
+  } catch (error) {
+    origin.available = true;
+    if (selection === chat) report(error.message);
+  } finally {
+    updateDraftButton();
+    refresh();
+  }
+});
 if (token) {
   refresh();
   setInterval(refresh, 3000);
