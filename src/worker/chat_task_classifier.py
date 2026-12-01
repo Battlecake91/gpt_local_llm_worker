@@ -16,6 +16,8 @@ from worker.chat_continuation import CONTINUATION_BLOCK, USER_HOLD, implementati
 from worker.ollama_analysis import AnalysisError, CommandSource, ProfileStore, command_sources, match_commands
 from worker.command_review import CommandReview, review, target_for
 from worker.github_run_monitor import extract_run_urls, parse_run_url, GitHubMonitorError
+from worker.ssh_protocol import InvalidSSHRequest, parse_ssh_request
+from worker.ssh_rehearsal import TEST_ALIAS, is_test_batch
 
 ACTIONS = frozenset({
     "NO_ACTION", "USER_INPUT_REQUIRED", "WAIT_GITHUB_ACTIONS", "REVIEW_COMMAND",
@@ -152,6 +154,8 @@ def reviewable_sources(answer: str) -> list[CommandSource]:
 
 def pending_ci(answer: str, sources: list[CommandSource] | None = None, *,
                truncated: bool = False, result_request_only: bool = False) -> TaskDecision | None:
+    if is_test_batch(answer):
+        return None
     report_requested = bool(CI_RESULT_REQUEST.search(answer))
     if report_requested:
         if CI_ADDITIONAL_USER_STEP.search(answer):
@@ -290,14 +294,26 @@ def normalize_model_run_url(value: object, candidates: list[str]) -> str | None:
 
 class ChatTaskClassifier:
     def __init__(self, profile_path: Path, client: httpx.Client | None = None,
-                 *, allowed_hosts: set[str] | None = None):
+                 *, allowed_hosts: set[str] | None = None, ssh_test: bool = False):
         self.profiles = ProfileStore(profile_path)
         self.client = client
         self.allowed_hosts = frozenset(allowed_hosts or ())
+        self.ssh_test = ssh_test
 
     def classify(self, messages: list[dict]) -> TaskDecision:
         context, truncated = assemble_context(messages)
         answer = context[-1]["text"]
+        if self.ssh_test and is_test_batch(answer):
+            try:
+                batch = parse_ssh_request(answer, {TEST_ALIAS})
+            except InvalidSSHRequest:
+                return TaskDecision("REVIEW_COMMAND", "SSH-Testauftrag prüfen",
+                                    "Das Auftragsformat ist ungültig.", "", truncated, requires_user_approval=True)
+            commands = tuple(review(CommandSource(command.command, "shell", 0), None)
+                             for command in batch.commands)
+            return TaskDecision("REVIEW_COMMAND", "SSH-Testauftrag prüfen",
+                                "In der Weboberfläche steht die Offline-Vorschau bereit.", "", truncated,
+                                commands=commands, target=TEST_ALIAS, requires_user_approval=True)
         sources = reviewable_sources(answer)[:64]
         preceding = next((turn["text"] for turn in reversed(context[:-1])
                           if turn["role"] == "user"), "")

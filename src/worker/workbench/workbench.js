@@ -190,7 +190,11 @@ function renderOverview(data) {
   pendingKey = newPendingKey;
   runsKey = newRunsKey;
   activityKey = newActivityKey;
-  byId("targets").textContent = data.ssh_targets.join(", ") || "Keine Zielliste geladen. Starte den Worker mit --targets.";
+  byId("targets").textContent = data.ssh_targets.join(", ") || (data.ssh_test_prompt
+    ? "Keine realen SSH-Ziele konfiguriert." : "Keine Zielliste geladen. Starte den Worker mit --targets.");
+  byId("ssh-test-guide").hidden = !data.ssh_test_prompt;
+  const prompt = byId("ssh-test-prompt");
+  if (prompt.value !== (data.ssh_test_prompt || "")) prompt.value = data.ssh_test_prompt || "";
 }
 
 const checkLabels = {
@@ -232,12 +236,13 @@ function renderReplies(container, replies) {
   if (!replies.length) container.append(node("p", "Noch keine Kurzantwort übermittelt.", "muted"));
 }
 
-function renderSsh(preview) {
+function renderSsh(preview, answer, endpoint) {
   const section = byId("chat-ssh");
   section.hidden = !preview;
   section.replaceChildren();
   if (!preview) return;
-  section.append(node("h2", "SSH-Vorschau"), node("span", "Prüfmodus · Ausführung gesperrt", "pill warning"));
+  section.append(node("h2", "SSH-Vorschau"), node("span",
+    preview.test ? "SSH-Testziel · Offline-Simulation" : "Prüfmodus · Ausführung gesperrt", "pill warning"));
   if (preview.error) {
     const explanation = {
       host_not_allowlisted: "Das SSH-Ziel steht nicht in der konfigurierten Zielliste.",
@@ -253,12 +258,32 @@ function renderSsh(preview) {
   for (const [label, value] of [
     ["Auftrag", preview.request_id],
     ["Ziel " + preview.host_id, preview.username + "@" + preview.hostname + ":" + preview.port],
-    ["SSH-Hostschlüssel", preview.fingerprint],
+    [preview.test ? "Synthetischer Hostschlüssel" : "SSH-Hostschlüssel", preview.fingerprint],
     ["Arbeitsverzeichnis", preview.working_directory],
   ]) {
     const pair = node("div");
     pair.append(node("dt", label), node("dd", value));
     data.append(pair);
+  }
+  if (preview.test) {
+    const {supported, status, result} = preview.test;
+    if (result) {
+      section.append(node("h3", "Simuliertes Ergebnis"),
+        node("p", result.status === "SUCCEEDED" ? "Simulation erfolgreich" : "Simulation fehlgeschlagen", "pill"));
+      for (const command of result.commands) {
+        section.append(node("p", command.id + " · Exitcode " + command.exit_code, "meta"));
+        if (command.stdout) section.append(node("pre", command.stdout));
+        if (command.stderr) section.append(node("pre", command.stderr));
+      }
+    } else if (!supported) {
+      section.append(node("p", "Im Testmodus verfügbar sind uptime, df -h und free -h.", "turn"));
+    } else if (status === "UNKNOWN" || status === "RUNNING") {
+      section.append(node("p", "Der frühere Test hat kein bestätigtes Ergebnis. Fordere eine neue Antwort im Testchat an.", "turn"));
+    } else {
+      section.append(actionButton("Probe simulieren", endpoint + "/ssh-test", {
+        message_id: answer.message_id, sha256: answer.sha256, batch_sha256: preview.batch_sha256,
+      }, true));
+    }
   }
   section.append(data);
   for (const command of preview.commands) {
@@ -339,7 +364,7 @@ function renderDetail(detail, endpoint) {
     return item;
   }));
   byId("history").hidden = !detail.messages.length;
-  renderSsh(detail.ssh);
+  renderSsh(detail.ssh, answer, endpoint);
 }
 
 async function refresh() {

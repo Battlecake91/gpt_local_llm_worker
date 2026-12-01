@@ -524,6 +524,22 @@ def structured(action, **fields):
             "suggested_next_step": "Nächster Schritt", "commands": [], "risk": None, **fields}
 
 
+@pytest.mark.parametrize("valid", [False, True])
+def test_ssh_test_batch_is_recognized_without_ollama(tmp_path, valid):
+    payload = {"schema_version": 1, "kind": "ssh_batch", "request_id": "probe-1", "target": "ssh-test",
+               "working_directory": "/tmp", "description": "Fixture",
+               "commands": [{"id": "read", "command": "uptime", "timeout_seconds": 5}]}
+    if not valid:
+        payload["commands"] = []
+    records = []
+    with client_with_answer(structured("NO_ACTION"), records) as client:
+        classifier = ChatTaskClassifier(profile(tmp_path), client, ssh_test=True)
+        decision = classifier.classify(messages("```json\n" + json.dumps(payload) + "\n```"))
+    assert records == []
+    assert decision.action == "REVIEW_COMMAND" and decision.requires_user_approval
+    assert [command.risk for command in decision.commands] == (["LOW"] if valid else [])
+
+
 @pytest.mark.parametrize("linked", [False, True])
 def test_pr_ci_gate_ignores_inline_metadata_and_does_not_need_ollama(tmp_path, linked):
     checks = "https://github.com/acme/heating/pull/8/checks"

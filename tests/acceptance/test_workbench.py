@@ -1,6 +1,7 @@
 """Use the packaged workbench in isolated Chromium against the real loopback API."""
 import base64
 import json
+import re
 import socket
 import threading
 
@@ -18,6 +19,7 @@ from worker.chat_web import create_web_app
 from worker.github_run_monitor import GitHubRunMonitor
 from worker.github_task_links import TaskRunLinks
 from worker.live_approval import LiveTargetBinding
+from worker.ssh_rehearsal import SSHRehearsal, TEST_TARGET
 
 playwright = pytest.importorskip("playwright.sync_api")
 pytestmark = pytest.mark.acceptance
@@ -51,11 +53,13 @@ def test_workbench_overview_chat_and_ci_in_chromium(tmp_path):
           httpx.Client(transport=httpx.MockTransport(github)) as network,
           playwright.sync_playwright() as browser):
         monitor = GitHubRunMonitor(store, client=network, start_thread=False)
-        tasks = ChatTaskEngine(store, ChatTaskClassifier(tmp_path / "profiles.json", network))
+        classifier = ChatTaskClassifier(tmp_path / "profiles.json", network, ssh_test=True)
+        tasks = ChatTaskEngine(store, classifier)
         public_key = base64.b64encode(b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20" + bytes(range(32))).decode("ascii")
         target = LiveTargetBinding("lab", "lab.example.invalid", 22, "operator", "ssh-ed25519 " + public_key)
         runtime = ChatRuntime(store, tasks, monitor, TaskRunLinks(store, monitor), "a" * 32, "b" * 64,
-                              {target.host_id: target})
+                              {target.host_id: target, TEST_TARGET.host_id: TEST_TARGET},
+                              SSHRehearsal(tmp_path / "ssh-test.sqlite3"))
         seed(runtime, 5, "receipt", "Hardware-Abnahme", "<img src=x onerror=alert(1)>",
              TaskDecision("USER_INPUT_REQUIRED", "Typenschild fehlt", "Foto fehlt", "fixture", False,
                           required_input="Foto vom Typenschild hochladen", required_input_kind="FILE_UPLOAD"))
@@ -80,6 +84,13 @@ def test_workbench_overview_chat_and_ci_in_chromium(tmp_path):
             "working_directory": "/srv/lab", "description": "Synthetische Prüfung",
             "commands": [{"id": "read", "command": "uptime", "timeout_seconds": 4}],
         }), TaskDecision("NO_ACTION", "Analyse fertig", "", "fixture", False))
+        probe_text = json.dumps({
+            "schema_version": 1, "kind": "ssh_batch", "request_id": "probe-1",
+            "target": "ssh-test", "working_directory": "/tmp", "description": "Fixture",
+            "commands": [{"id": "disk", "command": "df -h", "timeout_seconds": 5}],
+        })
+        probe_message = {"role": "assistant", "message_id": "answer-1", "text": probe_text, "complete": True}
+        seed(runtime, 10, "ssh-probe", "SSH-Probe", probe_text, classifier.classify([probe_message]))
         listener.bind(("127.0.0.1", 0))
         listener.listen()
         port = listener.getsockname()[1]
@@ -112,7 +123,8 @@ def test_workbench_overview_chat_and_ci_in_chromium(tmp_path):
                 expect(page.get_by_text("Ältere und weitere Hinweise", exact=True)).to_be_hidden()
                 assert "#" not in page.url
                 assert page.evaluate("document.documentElement.scrollWidth") == 390
-                page.get_by_role("button", name="Chat öffnen").click()
+                hardware_action = page.locator("#pending article").filter(has_text="Hardware-Abnahme")
+                hardware_action.get_by_role("button", name="Chat öffnen").click()
                 expect(page.get_by_role("heading", name="Hardware-Abnahme")).to_be_visible()
                 page.get_by_text("Chatverlauf", exact=True).click()
                 expect(page.get_by_text("<img src=x onerror=alert(1)>", exact=True)).to_be_visible()
@@ -138,11 +150,13 @@ def test_workbench_overview_chat_and_ci_in_chromium(tmp_path):
                 expect(replies.get_by_text("„grün“ · Im Chat angekommen", exact=False)).to_be_visible(timeout=7000)
                 page.reload()
                 expect(page.locator("#runs").get_by_text("Erfolgreich", exact=True)).to_be_visible()
-                page.get_by_role("button", name="Als gesehen markieren").click()
-                expect(page.get_by_text("Derzeit ist keine Eingabe oder Prüfung offen.")).to_be_visible()
+                hardware_action.get_by_role("button", name="Als gesehen markieren").click()
+                expect(page.get_by_text("Foto vom Typenschild hochladen", exact=True)).to_be_hidden()
                 page.get_by_role("button", name="SSH-Vorbereitung").click()
                 expect(page.get_by_text("Prüfmodus · Ausführung gesperrt")).to_be_visible()
                 expect(page.locator("#targets")).to_have_text("lab")
+                expect(page.get_by_role("textbox", name="Testprompt")).to_have_value(
+                    re.compile("target: ssh-test"))
                 page.get_by_role("button", name="SSH-Testsystem").click()
                 expect(page.get_by_role("heading", name="SSH-Auftrag zur Prüfung")).to_be_visible()
                 expect(page.get_by_text("operator@lab.example.invalid:22", exact=True)).to_be_visible()
@@ -151,6 +165,13 @@ def test_workbench_overview_chat_and_ci_in_chromium(tmp_path):
                 page.get_by_text("Prüfsummen", exact=True).click()
                 expect(page.get_by_text("Batch SHA-256", exact=False)).to_be_visible()
                 assert page.get_by_role("button", name="Ausführen", exact=True).count() == 0
+                page.get_by_role("button", name="SSH-Probe").click()
+                expect(page.get_by_role("heading", name="SSH-Testauftrag")).to_be_visible()
+                page.get_by_role("button", name="Probe simulieren").click()
+                expect(page.get_by_text("Simulation erfolgreich", exact=True)).to_be_visible()
+                expect(page.get_by_text("/dev/mock", exact=False)).to_be_visible()
+                expect(page.get_by_role("button", name="Probe simulieren")).to_have_count(0)
+                assert not runtime.tasks.ledger.pending_user_actions()
                 assert page.evaluate("document.documentElement.scrollWidth") == 390
                 assert not console_errors
             finally:

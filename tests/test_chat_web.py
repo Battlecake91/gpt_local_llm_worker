@@ -16,6 +16,7 @@ from worker.github_run_monitor import GitHubRunMonitor
 from worker.github_task_links import TaskRunLinks
 from worker.live_approval import LiveTargetBinding
 from worker.ssh_protocol import parse_ssh_request
+from worker.ssh_rehearsal import SSHRehearsal, TEST_TARGET
 
 ORIGIN = "http://127.0.0.1:8766"
 API = "/workbench/api"
@@ -101,6 +102,58 @@ def test_workbench_fixed_reply_validates_origin_and_never_queues_arbitrary_text(
     assert [row["task_id"] for row in history["archived"]] == [key]
     assert client.post(API + "/pending/ack", headers=headers, json={"task_ids": [key]}).status_code == 200
     assert client.get(API + "/overview", headers=headers).json()["archived"] == []
+
+
+def test_ssh_test_is_opt_in_bound_to_origin_and_reuses_one_offline_result(worker, tmp_path):
+    runtime, client, headers = worker
+    store = runtime.store
+    body = {"schema_version": 1, "kind": "ssh_batch", "request_id": "probe-1",
+            "target": "ssh-test", "working_directory": "/tmp", "description": "Fixture",
+            "commands": [{"id": name, "command": command, "timeout_seconds": 5}
+                         for name, command in (("read", "uptime"), ("disk", "df -h"), ("mem", "free -h"))]}
+    text = json.dumps(body)
+    message = snapshot(store, text)
+    action = {"message_id": message["message_id"], "sha256": message["sha256"],
+              "batch_sha256": parse_ssh_request(text, {"ssh-test"}).command_sha256}
+    endpoint = DETAIL + "/ssh-test"
+    assert client.post(endpoint, headers=headers, json=action).status_code == 404
+    assert client.get(API + "/overview", headers=headers).json()["ssh_test_prompt"] is None
+
+    path = tmp_path / "ssh-test.sqlite3"
+    runtime.ssh_test = SSHRehearsal(path)
+    runtime.targets["ssh-test"] = TEST_TARGET
+    assert "ssh-test" in client.get(API + "/overview", headers=headers).json()["ssh_test_prompt"]
+    detail = client.get(DETAIL, headers=headers).json()
+    assert detail["view"]["headline"] == "SSH-Testauftrag"
+    assert detail["ssh"]["test"] == {"supported": True, "status": None, "result": None}
+    assert client.post(endpoint, json=action).status_code == 401
+    assert client.post(endpoint, headers={**headers, "Origin": "https://other.invalid"}, json=action).status_code == 403
+    assert client.post(endpoint, headers=headers, json={**action, "batch_sha256": "0" * 64}).status_code == 409
+    assert client.post(endpoint, headers=headers, json={**action, "command": "uptime"}).status_code == 422
+    results = client.post(endpoint, headers=headers, json=action)
+    assert results.status_code == 200
+    assert results.json()["mode"] == "MOCK_ONLY"
+    assert [row["exit_code"] for row in results.json()["commands"]] == [0, 0, 0]
+    assert client.post(endpoint, headers=headers, json=action).json() == results.json()
+    runtime.ssh_test = SSHRehearsal(path)
+    assert client.get(DETAIL, headers=headers).json()["ssh"]["test"]["result"] == results.json()
+    assert runtime.ssh_test.store.recent_mock_results()[0]["conversation_id"] == "test-chat"
+    assert len(runtime.ssh_test.store.recent_mock_results()) == 1
+
+    bad = {**body, "commands": [{"id": "read", "command": "uptime && df -h", "timeout_seconds": 5}]}
+    changed = snapshot(store, json.dumps(bad))
+    assert client.post(endpoint, headers=headers, json=action).status_code == 409
+    preview = client.get(DETAIL, headers=headers).json()["ssh"]
+    assert preview["test"]["supported"] is False
+    mismatch = {**action, "sha256": changed["sha256"], "batch_sha256": preview["batch_sha256"]}
+    assert client.post(endpoint, headers=headers, json=mismatch).status_code == 409
+
+    actual = snapshot(store, json.dumps({**body, "target": "lab"}))
+    actual_preview = client.get(DETAIL, headers=headers).json()["ssh"]
+    assert "test" not in actual_preview
+    assert client.post(endpoint, headers=headers, json={**action, "sha256": actual["sha256"],
+                       "batch_sha256": actual_preview["batch_sha256"]}).status_code == 409
+    assert store.outbox.fixed_reply_history() == []
 
 
 def test_preview_preserves_batch_digest_and_risk_without_execution(worker):

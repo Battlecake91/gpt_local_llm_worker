@@ -7,7 +7,6 @@ import base64
 import hashlib
 import hmac
 import logging
-import re
 import secrets
 import socket
 import sqlite3
@@ -22,26 +21,30 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from worker.chat_runtime import ChatRuntime, add_worker_options, start_runtime
 from worker.chat_outbound import OutboxError
+from worker.approval_state import ApprovalStateError
 from worker.chat_sync import create_app
 from worker.chat_tasks import identity
 from worker.command_review import CommandSource, review
 from worker.github_run_monitor import GitHubMonitorError
 from worker.operator_hosts import parse_public_host_key
 from worker.ssh_protocol import InvalidSSHRequest, parse_ssh_request
+from worker.ssh_rehearsal import SSH_BATCH_KIND, TEST_ALIAS, TEST_PROMPT
 from worker.ssh_transport import HOST_RE, USER_RE
 from worker.task_dashboard import ACTION_LABELS, task_view
 
 
 ASSETS = Path(__file__).with_name("workbench")
-SSH_KIND = re.compile(r'"kind"\s*:\s*"ssh_batch"')
 LOGGER = logging.getLogger(__name__)
 
 
-class ChatAction(BaseModel):
+class AnswerSelection(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    kind: Literal["analyse", "watch_ci", "send_reply"]
     message_id: str = Field(min_length=1, max_length=512)
     sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+class ChatAction(AnswerSelection):
+    kind: Literal["analyse", "watch_ci", "send_reply"]
     url: str | None = Field(default=None, max_length=512)
     text: Literal["grün", "rot", "Weiter"] | None = None
 
@@ -56,8 +59,12 @@ class AcknowledgeActions(BaseModel):
     task_ids: list[Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]] = Field(min_length=1, max_length=100)
 
 
-def ssh_preview(message, targets):
-    if not message or not message["complete"] or not SSH_KIND.search(message["text"]):
+class SSHTestAction(AnswerSelection):
+    batch_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+def ssh_preview(message, targets, *, rehearsal=None, task_id=None, tab_id=None):
+    if not message or not message["complete"] or not SSH_BATCH_KIND.search(message["text"]):
         return None
     try:
         batch = parse_ssh_request(message["text"], set(targets))
@@ -78,13 +85,16 @@ def ssh_preview(message, targets):
         assessment = review(CommandSource(command.command, "shell", 0), None)
         commands.append({"id": command.id, "text": command.command, "timeout": command.timeout_seconds,
                          "risk": assessment.risk, "reason": assessment.risk_reason})
-    return {
+    result = {
         "request_id": batch.request_id, "description": batch.description, "host_id": batch.host_id,
         "hostname": target.hostname, "username": target.username, "port": target.port,
         "fingerprint": fingerprint, "working_directory": batch.working_directory,
         "batch_sha256": batch.command_sha256, "answer_sha256": message["sha256"],
         "commands": commands,
     }
+    if rehearsal and batch.host_id == TEST_ALIAS:
+        result["test"] = {"supported": rehearsal.supports(batch), **rehearsal.state(task_id, tab_id)}
+    return result
 
 
 def mount_workbench(app, runtime: ChatRuntime, port: int) -> str:
@@ -105,6 +115,15 @@ def mount_workbench(app, runtime: ChatRuntime, port: int) -> str:
         if chat is None:
             raise HTTPException(404, "chat_not_found")
         return chat
+
+    def selected_answer(tab_id, conversation_id, selection):
+        chat = find_chat(tab_id, conversation_id)
+        messages = runtime_store.messages(tab_id, conversation_id=conversation_id, online=True)
+        answer = messages[-1] if messages else None
+        if (chat["generating"] or not answer or not answer["complete"] or answer["role"] != "assistant"
+                or (answer["message_id"], answer["sha256"]) != (selection.message_id, selection.sha256)):
+            raise HTTPException(409, "answer_changed")
+        return answer
 
     @app.get("/workbench/")
     def workbench_page():
@@ -135,7 +154,8 @@ def mount_workbench(app, runtime: ChatRuntime, port: int) -> str:
                      for run in runtime.monitor.list()],
             "pull_results": runtime.links.pull_results(),
             "reply_history": outbox.fixed_reply_history(),
-            "ssh_targets": sorted(runtime.targets),
+            "ssh_targets": sorted(alias for alias in runtime.targets if not runtime.ssh_test or alias != TEST_ALIAS),
+            "ssh_test_prompt": TEST_PROMPT if runtime.ssh_test else None,
         }
 
     @app.get("/workbench/api/chats/{tab_id}/{conversation_id}", dependencies=auth)
@@ -158,8 +178,14 @@ def mount_workbench(app, runtime: ChatRuntime, port: int) -> str:
             view["next_step"] = "Auf die abgeschlossene Antwort warten."
         elif not chat["online"]:
             view["next_step"] = "Aktiviere den Chat erneut in der Bridge."
-        preview = ssh_preview(answer, runtime.targets) if current else None
-        if preview and (not task or task["action"] in {"NO_ACTION", "REVIEW_COMMAND", ""}):
+        preview = (ssh_preview(answer, runtime.targets, rehearsal=runtime.ssh_test, task_id=task_id, tab_id=tab_id)
+                   if current else None)
+        if preview and preview.get("test"):
+            view["headline"] = "SSH-Testauftrag"
+            view["next_step"] = ("Das simulierte Ergebnis steht in der SSH-Vorschau."
+                                 if preview["test"]["result"] else
+                                 "Prüfe die Befehle und starte die Simulation in der SSH-Vorschau.")
+        elif preview and (not task or task["action"] in {"NO_ACTION", "REVIEW_COMMAND", ""}):
             view["headline"] = "SSH-Auftrag zur Prüfung" if "error" not in preview else "SSH-Auftrag prüfen"
             view["next_step"] = "Ziel, Befehle und Risikostufen stehen in der SSH-Vorschau."
         suggestion = outbox.suggested_reply(tab_id, conversation_id, answer["message_id"], answer["sha256"]) if current else None
@@ -181,12 +207,7 @@ def mount_workbench(app, runtime: ChatRuntime, port: int) -> str:
     @app.post("/workbench/api/chats/{tab_id}/{conversation_id}/action", dependencies=auth)
     def chat_action(tab_id: int, conversation_id: str, action: ChatAction):
         with runtime_store.lock:
-            chat = find_chat(tab_id, conversation_id)
-            messages = runtime_store.messages(tab_id, conversation_id=conversation_id, online=True)
-            answer = messages[-1] if messages else None
-            if (chat["generating"] or not answer or not answer["complete"] or answer["role"] != "assistant"
-                    or (answer["message_id"], answer["sha256"]) != (action.message_id, action.sha256)):
-                raise HTTPException(409, "answer_changed")
+            answer = selected_answer(tab_id, conversation_id, action)
             if action.kind == "analyse":
                 if not runtime.tasks.enqueue(tab_id, manual=True, conversation_id=conversation_id,
                                              message_key=(action.message_id, action.sha256)):
@@ -206,6 +227,21 @@ def mount_workbench(app, runtime: ChatRuntime, port: int) -> str:
                 except GitHubMonitorError as exc:
                     raise HTTPException(409, str(exc)) from exc
         return {"ok": True}
+
+    @app.post("/workbench/api/chats/{tab_id}/{conversation_id}/ssh-test", dependencies=auth)
+    def simulate_ssh(tab_id: int, conversation_id: str, action: SSHTestAction):
+        if not runtime.ssh_test:
+            raise HTTPException(404, "ssh_test_not_enabled")
+        with runtime_store.lock:
+            answer = selected_answer(tab_id, conversation_id, action)
+            task_id = identity(conversation_id, answer)
+            try:
+                result = runtime.ssh_test.simulate(task_id, tab_id, conversation_id,
+                                                   answer["text"], action.batch_sha256)
+            except (ApprovalStateError, InvalidSSHRequest) as exc:
+                raise HTTPException(409, str(exc)) from exc
+            ledger.acknowledge_user_action(task_id)
+            return result
 
     @app.post("/workbench/api/pending/{task_id}/ack", dependencies=auth)
     def acknowledge(task_id: str):

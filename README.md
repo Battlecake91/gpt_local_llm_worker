@@ -136,6 +136,12 @@ Für Windows-Desktop-Benachrichtigungen verwende stattdessen `py -m worker.chat_
 
 Hänge zum Start `--targets "C:\Pfad\zu\targets.json"` an, um eine vorhandene lokale SSH-Zielliste zu laden. Für eine neue Zielliste prüfst du den öffentlichen SSH-Hostschlüssel zuerst unabhängig und verwendest dann die [lokale Einrichtung](#ssh-host-allowlist-lokal-anlegen-noch-keine-ssh-ausführung). In einem synchronisierten Chat zeigt ein [strukturierter SSH-Batch](docs/protocol.md#message-protocol-v1) in der letzten abgeschlossenen Antwort die **SSH-Vorschau** mit Ziel, Fingerprint, Befehlen, Zeitlimits und Risikostufen. Öffne **Prüfsummen**, um Batch und Nachrichtenfassung nachzuvollziehen. Die Vorschau arbeitet offline und speichert keine Freigabe. Der vorbereitete lokale Prüfdialog lässt sich mit `py scripts/operator-review-gui-smoke.py` anhand eines synthetischen Auftrags prüfen. Die Kopplung an einen produktiven Transport und die Live-Abnahme eines Zielsystems stehen separat aus.
 
+### SSH-Probe im Testchat
+
+Starte den Worker mit `py -m worker.chat_sync_gui --web --ssh-test` oder `py -m worker.chat_web --ssh-test`. Öffne einen neuen ChatGPT-Chat, aktiviere ihn in der Bridge und kopiere aus **SSH-Vorbereitung → SSH-Testmodus** den Testprompt in den Chat. Er fordert einen JSON-Auftrag für das synthetische Ziel `ssh-test` mit `uptime`, `df -h` und `free -h` an. Für den Testmodus brauchst du keine eigene Zielliste oder SSH-Anmeldung.
+
+Wähle den Testchat in der Weboberfläche und klicke nach der Vorschau auf **Probe simulieren**. Für dieselbe Antwort im selben Tab bleibt das Ergebnis im separaten Testjournal erhalten. Ein neuer Versuch beginnt mit einer neuen Chat-Antwort. Die Ausgaben stammen aus festen Testdaten. Starte den Worker wieder ohne `--ssh-test`, um den Testmodus auszuschalten.
+
 Auf `feature/ollama-task-classification-20261128` enthält die PySide6-GUI jetzt einen ausschließlich beratenden Ollama-Taskklassifikator und eine Aufgabenansicht. Ein neues abgeschlossenes ChatGPT-Turn wird zusammen mit dem bisher synchronisierten Gesprächskontext klassifiziert. Erkannte Fälle: `NO_ACTION`, `USER_INPUT_REQUIRED`, `WAIT_GITHUB_ACTIONS`, `REVIEW_COMMAND`. Auch `NO_ACTION` und Analysefehler bleiben nachvollziehbar gespeichert. Über **Letzte Antwort jetzt analysieren** lassen sich historische Antworten bewusst testen. Aus dem Modelloutput werden **keine Befehle, GitHub-Aktionen oder Rückmeldungen automatisch ausgeführt**.
 
 Unter Windows mit vorhandener neuer Erweiterung:

@@ -26,6 +26,8 @@ def main():
     args = parser.parse_args()
     if args.web and not 1 <= args.port <= 65535:
         parser.error("--web benötigt einen festen Port zwischen 1 und 65535")
+    if args.ssh_test and not args.web:
+        parser.error("--ssh-test benötigt --web")
 
     try:
         from PySide6.QtCore import Qt, QTimer, QUrl

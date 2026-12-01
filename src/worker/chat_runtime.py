@@ -13,6 +13,7 @@ from worker.github_run_monitor import GitHubRunMonitor
 from worker.github_task_links import TaskRunLinks
 from worker.live_approval import LiveTargetBinding
 from worker.operator_review_gui import load_local_targets
+from worker.ssh_rehearsal import SSHRehearsal, TEST_ALIAS, TEST_TARGET
 
 
 def add_worker_options(parser):
@@ -25,6 +26,7 @@ def add_worker_options(parser):
     parser.add_argument("--db", type=Path, default=data_directory / "active-chats.sqlite3")
     parser.add_argument("--ollama-profiles", type=Path, default=data_directory / "ollama-profiles.json")
     parser.add_argument("--targets", type=Path, help="Local SSH allowlist for advisory review")
+    parser.add_argument("--ssh-test", action="store_true", help="Enable offline SSH rehearsal in the workbench")
     parser.add_argument("--manual-github", action="store_true", help="Require per-run approval")
 
 
@@ -37,6 +39,7 @@ class ChatRuntime:
     extension_id: str
     bridge_token: str
     targets: dict[str, LiveTargetBinding]
+    ssh_test: SSHRehearsal | None = None
 
     def tick(self):
         self.tasks.tick()
@@ -72,7 +75,13 @@ def start_runtime(args, parser) -> ChatRuntime:
     except (ValueError, OSError) as exc:
         parser.error("SSH-Zielliste: " + str(exc))
     store = ChatStore(args.db)
-    classifier = ChatTaskClassifier(args.ollama_profiles, allowed_hosts=set(targets))
+    ssh_test = None
+    if args.ssh_test:
+        if TEST_ALIAS in targets:
+            parser.error(f"--ssh-test reserviert den Zielalias {TEST_ALIAS}")
+        targets[TEST_ALIAS] = TEST_TARGET
+        ssh_test = SSHRehearsal(args.db.with_name(args.db.name + ".ssh-test.sqlite3"))
+    classifier = ChatTaskClassifier(args.ollama_profiles, allowed_hosts=set(targets), ssh_test=ssh_test is not None)
     monitor = GitHubRunMonitor(store)
     links = TaskRunLinks(store, monitor)
     tasks = ChatTaskEngine(store, classifier,
@@ -80,4 +89,4 @@ def start_runtime(args, parser) -> ChatRuntime:
                            direct_recovery=None if args.manual_github else links.recover_current)
     if not args.manual_github:
         monitor.poll_chat_ci = links.poll_chat_ci
-    return ChatRuntime(store, tasks, monitor, links, extension_id, bridge_token, targets)
+    return ChatRuntime(store, tasks, monitor, links, extension_id, bridge_token, targets, ssh_test)

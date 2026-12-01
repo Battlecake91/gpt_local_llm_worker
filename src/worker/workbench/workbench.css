@@ -54,6 +54,8 @@ p:last-child { margin-bottom: 0; }
 .check-label { display: flex; align-items: center; gap: .55rem; }
 .check-label input { width: 1.15rem; height: 1.15rem; accent-color: var(--accent); }
 #pull-results:not(:empty) { margin-top: .75rem; }
+#ssh-test-guide { margin-bottom: .75rem; }
+#ssh-test-prompt { display: block; width: 100%; padding: .5rem; margin-top: .35rem; font: inherit; }
 .message { white-space: pre-wrap; }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-top: .8rem; }
 button, a { touch-action: manipulation; }
