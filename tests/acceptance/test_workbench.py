@@ -87,10 +87,13 @@ def test_workbench_overview_chat_and_ci_in_chromium(tmp_path):
         probe_text = json.dumps({
             "schema_version": 1, "kind": "ssh_batch", "request_id": "probe-1",
             "target": "ssh-test", "working_directory": "/tmp", "description": "Fixture",
-            "commands": [{"id": "disk", "command": "df -h", "timeout_seconds": 5}],
+            "commands": [{"id": "datasets", "command": "zfs list", "timeout_seconds": 5}],
         })
         probe_message = {"role": "assistant", "message_id": "answer-1", "text": probe_text, "complete": True}
         seed(runtime, 10, "ssh-probe", "SSH-Probe", probe_text, classifier.classify([probe_message]))
+        zfs = 'ssh -t operator@nas "sudo zfs list -t all -o name,used,avail -s name"'
+        seed(runtime, 11, "zfs", "ZFS-Diagnose", f"```bash\n{zfs}\n```",
+             TaskDecision("NO_ACTION", "Analyse fertig", "", "fixture", False))
         listener.bind(("127.0.0.1", 0))
         listener.listen()
         port = listener.getsockname()[1]
@@ -156,7 +159,13 @@ def test_workbench_overview_chat_and_ci_in_chromium(tmp_path):
                 expect(page.get_by_text("Prüfmodus · Ausführung gesperrt")).to_be_visible()
                 expect(page.locator("#targets")).to_have_text("lab")
                 expect(page.get_by_role("textbox", name="Testprompt")).to_have_value(
-                    re.compile("target: ssh-test"))
+                    re.compile("zfs list"))
+                page.get_by_role("button", name="ZFS-Diagnose").click()
+                expect(page.get_by_role("heading", name="ZFS-Befehl zur Prüfung")).to_be_visible()
+                preview = page.get_by_role("region", name="SSH-Vorschau")
+                expect(preview.get_by_text(zfs, exact=True)).to_be_visible()
+                expect(preview.get_by_text("Mittleres Risiko", exact=True)).to_be_visible()
+                expect(preview.get_by_role("button", name="Probe simulieren")).to_have_count(0)
                 page.get_by_role("button", name="SSH-Testsystem").click()
                 expect(page.get_by_role("heading", name="SSH-Auftrag zur Prüfung")).to_be_visible()
                 expect(page.get_by_text("operator@lab.example.invalid:22", exact=True)).to_be_visible()
@@ -169,7 +178,7 @@ def test_workbench_overview_chat_and_ci_in_chromium(tmp_path):
                 expect(page.get_by_role("heading", name="SSH-Testauftrag")).to_be_visible()
                 page.get_by_role("button", name="Probe simulieren").click()
                 expect(page.get_by_text("Simulation erfolgreich", exact=True)).to_be_visible()
-                expect(page.get_by_text("/dev/mock", exact=False)).to_be_visible()
+                expect(page.get_by_text("mock/data", exact=False)).to_be_visible()
                 expect(page.get_by_role("button", name="Probe simulieren")).to_have_count(0)
                 assert not runtime.tasks.ledger.pending_user_actions()
                 assert page.evaluate("document.documentElement.scrollWidth") == 390

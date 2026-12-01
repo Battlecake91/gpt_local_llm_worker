@@ -51,12 +51,12 @@
         <div class="columns chat-columns">
           <article id="task" class="card" aria-label="Aktuelle Aufgabe"></article>
           <div class="stack">
+            <section id="chat-ssh" class="card" aria-label="SSH-Vorschau" hidden></section>
             <details id="history" class="card">
               <summary>Chatverlauf</summary>
               <div id="turns"></div>
             </details>
             <section id="chat-replies" class="card" aria-label="Kurzantworten"></section>
-            <section id="chat-ssh" class="card" aria-label="SSH-Vorschau" hidden></section>
           </div>
         </div>
       </section>
@@ -70,7 +70,7 @@
         </div>
         <div class="card">
           <h2>Prüfmodus · Ausführung gesperrt</h2>
-          <p>Wähle einen Chat mit einem strukturierten SSH-Auftrag. Die Vorschau zeigt Ziel, Hostschlüssel, genaue Befehle und Risikostufen.</p>
+          <p>Öffne den Chat, um einen SSH-Auftrag oder einen erkannten ZFS-Lesebefehl zu prüfen.</p>
           <h3>Konfigurierte Ziel-Aliase</h3>
           <p id="targets">Werden geladen …</p>
         </div>

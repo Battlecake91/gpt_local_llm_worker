@@ -110,7 +110,8 @@ def test_ssh_test_is_opt_in_bound_to_origin_and_reuses_one_offline_result(worker
     body = {"schema_version": 1, "kind": "ssh_batch", "request_id": "probe-1",
             "target": "ssh-test", "working_directory": "/tmp", "description": "Fixture",
             "commands": [{"id": name, "command": command, "timeout_seconds": 5}
-                         for name, command in (("read", "uptime"), ("disk", "df -h"), ("mem", "free -h"))]}
+                         for name, command in (("read", "uptime"), ("disk", "df -h"), ("mem", "free -h"),
+                                               ("zfs", "zfs list"))]}
     text = json.dumps(body)
     message = snapshot(store, text)
     action = {"message_id": message["message_id"], "sha256": message["sha256"],
@@ -133,7 +134,8 @@ def test_ssh_test_is_opt_in_bound_to_origin_and_reuses_one_offline_result(worker
     results = client.post(endpoint, headers=headers, json=action)
     assert results.status_code == 200
     assert results.json()["mode"] == "MOCK_ONLY"
-    assert [row["exit_code"] for row in results.json()["commands"]] == [0, 0, 0]
+    assert [row["exit_code"] for row in results.json()["commands"]] == [0, 0, 0, 0]
+    assert "mock/data" in results.json()["commands"][-1]["stdout"]
     assert client.post(endpoint, headers=headers, json=action).json() == results.json()
     runtime.ssh_test = SSHRehearsal(path)
     assert client.get(DETAIL, headers=headers).json()["ssh"]["test"]["result"] == results.json()
@@ -154,6 +156,30 @@ def test_ssh_test_is_opt_in_bound_to_origin_and_reuses_one_offline_result(worker
     assert client.post(endpoint, headers=headers, json={**action, "sha256": actual["sha256"],
                        "batch_sha256": actual_preview["batch_sha256"]}).status_code == 409
     assert store.outbox.fixed_reply_history() == []
+
+
+def test_plain_zfs_from_latest_answer_gets_read_only_preview_before_analysis(worker, tmp_path):
+    runtime, client, headers = worker
+    runtime.ssh_test = SSHRehearsal(tmp_path / "ssh-test.sqlite3")
+    command = 'ssh -t operator@nas "sudo zfs list -t all -o name,used,avail -s name"'
+    text = "So kannst du den Bestand auslesen.\n\n```bash\n" + command + "\n```"
+    message = snapshot(runtime.store, text)
+    detail = client.get(DETAIL, headers=headers).json()
+    assert detail["task"] is None
+    assert detail["view"]["headline"] == "ZFS-Befehl zur Prüfung"
+    assert detail["ssh"] == {"advisory": True, "commands": [{
+        "text": command, "risk": "MEDIUM", "reason": "Lesende ZFS-Abfrage mit angeforderten erhöhten Rechten.",
+    }]}
+    response = client.post(DETAIL + "/ssh-test", headers=headers, json={
+        "message_id": message["message_id"], "sha256": message["sha256"], "batch_sha256": "0" * 64,
+    })
+    assert response.status_code == 409
+    assert runtime.ssh_test.store.recent_mock_results() == []
+
+    snapshot(runtime.store, text, generating=True)
+    assert client.get(DETAIL, headers=headers).json()["ssh"] is None
+    snapshot(runtime.store, "```bash\nsudo zfs list > output\n```")
+    assert client.get(DETAIL, headers=headers).json()["ssh"] is None
 
 
 def test_preview_preserves_batch_digest_and_risk_without_execution(worker):

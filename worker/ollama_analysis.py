@@ -17,7 +17,8 @@ from worker.ssh_protocol import parse_ssh_request, SSHBatchRequest
 FENCE = re.compile(r"(?ms)^[ \t]*(?P<fence>\x60{3,})(?P<language>[\w+#.-]*)[ \t]*\r?\n(?P<code>.*?)\r?\n[ \t]*(?P=fence)[ \t]*(?=\r?$)")
 PROMPT_LINE = re.compile(r"(?m)^[ \t]*\$[ \t]+([^\r\n]+)[ \t]*$")
 BARE_COMMAND = re.compile(
-    r"(?im)^[ \t]*((?:[a-z]+-[a-z]\w*|ssh(?:\.exe)?|uptime|free|df|systemctl|zpool|zfs)"
+    r"(?im)^[ \t]*((?:[a-z]+-[a-z]\w*|ssh(?:\.exe)?|uptime|free|df|systemctl|"
+    r"(?:(?:sudo|doas)[ \t]+)?(?:zpool|zfs))"
     r"(?:[ \t]+[^\r\n]*)?)(?=\r?$)"
 )
 SHELL_TYPES = {

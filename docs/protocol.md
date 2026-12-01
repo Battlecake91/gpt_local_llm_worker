@@ -116,5 +116,7 @@ Ein klarer CI-Abschlussbericht mit einem noch offenen Entwicklungsschritt wird a
 
 Ein strukturierter `ssh_batch` in der aktuellen abgeschlossenen Antwort kann im Chat-Detail erscheinen. Der v1-Parser prüft ihn gegen die lokale Zielliste. Die Vorschau meldet `batch_sha256` gemäß dem v1-Digest und `answer_sha256` über den synchronisierten Antworttext. Beide Digests und die Risikostufen sind Prüfwerte. Die Workbench erzeugt keine LIVE-Freigabe-ID und schreibt keinen LIVE-Eintrag.
 
-Mit `--ssh-test` steht ein separates synthetisches Ziel `ssh-test` zur Verfügung. `POST /chats/{tab_id}/{conversation_id}/ssh-test` erwartet Nachrichten-ID, Nachrichten-SHA-256 und den angezeigten Batch-SHA-256. Der bestehende Offline-Simulator verarbeitet ausschließlich `uptime`, `df -h` und `free -h` als Schlüssel für feste Testdaten. Die Bestätigung gilt für dieses Testjournal und die aktuelle Nachrichtenfassung. Das Resultat trägt `mode: "MOCK_ONLY"`.
+Ein erkannter ZFS-Lesebefehl in einem gewöhnlichen Befehlsblock erscheint im Chat-Detail mit `ssh.advisory: true`, Originaltext und lokaler Risikoeinstufung. Dieser Vorschautyp enthält keine Batch-Prüfsumme oder Simulationsaktion.
+
+Mit `--ssh-test` steht ein separates synthetisches Ziel `ssh-test` zur Verfügung. `POST /chats/{tab_id}/{conversation_id}/ssh-test` erwartet Nachrichten-ID, Nachrichten-SHA-256 und den angezeigten Batch-SHA-256. Der bestehende Offline-Simulator verarbeitet ausschließlich `uptime`, `df -h`, `free -h` und `zfs list` als Schlüssel für feste Testdaten. Die Bestätigung gilt für dieses Testjournal und die aktuelle Nachrichtenfassung. Das Resultat trägt `mode: "MOCK_ONLY"`.
 

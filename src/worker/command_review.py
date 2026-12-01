@@ -35,9 +35,42 @@ READ_POWERSHELL = re.compile(
 )
 SSH = re.compile(r"(?im)^\s*ssh(?:\.exe)?\b[^\r\n]*")
 SIMPLE_SSH = re.compile(
-    r"\s*ssh(?:\.exe)?[ \t]+(?:-p[ \t]+[0-9]{1,5}[ \t]+)?"
+    r"\s*ssh(?:\.exe)?[ \t]+(?:-t[ \t]+)?(?:-p[ \t]+[0-9]{1,5}[ \t]+)?"
     r"(?:[\w.-]+@)?([a-z0-9][\w.-]*)(?:[ \t].*)?", re.IGNORECASE
 )
+ZFS_READ = re.compile(
+    r"(?:zfs[ \t]+list(?:[ \t]+(?:-[Hpr]+|-[osS][ \t]+[a-z][a-z0-9_,]*|"
+    r"-t[ \t]+(?:all|(?:filesystem|volume|snapshot|bookmark)(?:,(?:filesystem|volume|snapshot|bookmark))*)))*"
+    r"|zpool[ \t]+status(?:[ \t]+-[vxPLg]+)*)"
+    r"(?:[ \t]+[A-Za-z0-9_][A-Za-z0-9_./:@-]*)*"
+)
+SSH_DIAGNOSTIC = re.compile(
+    r"ssh(?:\.exe)?[ \t]+(?:-t[ \t]+)?(?:-p[ \t]+[0-9]{1,5}[ \t]+)?"
+    r"(?:[\w.-]+@)?[a-zA-Z0-9][\w.-]*[ \t]+(?P<quote>['\"])(?P<command>[^'\"]+)(?P=quote)"
+)
+ELEVATION = re.compile(r"(?:sudo|doas)[ \t]+")
+
+
+def zfs_read_review(source: CommandSource) -> CommandReview | None:
+    elevated = False
+    remote = False
+    lines = source.text.strip().splitlines()
+    for line in lines:
+        command = line.strip()
+        if wrapper := SSH_DIAGNOSTIC.fullmatch(command):
+            command = wrapper["command"]
+            remote = True
+        if prefix := ELEVATION.match(command):
+            elevated = True
+            command = command[prefix.end():]
+        if not ZFS_READ.fullmatch(command):
+            return None
+    if not lines:
+        return None
+    shell = "ssh" if remote else "shell" if source.shell == "unknown" else source.shell
+    if elevated:
+        return CommandReview(source.text, shell, "MEDIUM", "Lesende ZFS-Abfrage mit angeforderten erhöhten Rechten.")
+    return CommandReview(source.text, shell, "LOW", "Bekannte lesende ZFS-Abfrage.")
 
 
 def target_for(sources: tuple[CommandSource, ...], answer: str, paired_prompt: str,
@@ -58,6 +91,8 @@ def target_for(sources: tuple[CommandSource, ...], answer: str, paired_prompt: s
 
 
 def review(source: CommandSource, model_risk: str | None) -> CommandReview:
+    if assessment := zfs_read_review(source):
+        return assessment
     lines = [line.strip(" ") for line in source.text.split("\n") if line.strip()]
     shell = "ssh" if SSH.match(source.text) else source.shell
     if shell == "unknown" and lines:

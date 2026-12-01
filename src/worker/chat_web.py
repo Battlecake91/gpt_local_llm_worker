@@ -24,7 +24,8 @@ from worker.chat_outbound import OutboxError
 from worker.approval_state import ApprovalStateError
 from worker.chat_sync import create_app
 from worker.chat_tasks import identity
-from worker.command_review import CommandSource, review
+from worker.command_review import CommandSource, review, zfs_read_review
+from worker.ollama_analysis import command_sources
 from worker.github_run_monitor import GitHubMonitorError
 from worker.operator_hosts import parse_public_host_key
 from worker.ssh_protocol import InvalidSSHRequest, parse_ssh_request
@@ -95,6 +96,18 @@ def ssh_preview(message, targets, *, rehearsal=None, task_id=None, tab_id=None):
     if rehearsal and batch.host_id == TEST_ALIAS:
         result["test"] = {"supported": rehearsal.supports(batch), **rehearsal.state(task_id, tab_id)}
     return result
+
+
+def zfs_preview(message):
+    if not message or not message["complete"]:
+        return None
+    commands = {}
+    for source in command_sources(message["text"]):
+        if assessment := zfs_read_review(source):
+            commands.setdefault(assessment.text, {
+                "text": assessment.text, "risk": assessment.risk, "reason": assessment.risk_reason,
+            })
+    return {"advisory": True, "commands": list(commands.values())} if commands else None
 
 
 def mount_workbench(app, runtime: ChatRuntime, port: int) -> str:
@@ -180,14 +193,21 @@ def mount_workbench(app, runtime: ChatRuntime, port: int) -> str:
             view["next_step"] = "Aktiviere den Chat erneut in der Bridge."
         preview = (ssh_preview(answer, runtime.targets, rehearsal=runtime.ssh_test, task_id=task_id, tab_id=tab_id)
                    if current else None)
+        if preview is None and not chat["generating"]:
+            preview = zfs_preview(answer)
         if preview and preview.get("test"):
             view["headline"] = "SSH-Testauftrag"
             view["next_step"] = ("Das simulierte Ergebnis steht in der SSH-Vorschau."
                                  if preview["test"]["result"] else
                                  "Prüfe die Befehle und starte die Simulation in der SSH-Vorschau.")
         elif preview and (not task or task["action"] in {"NO_ACTION", "REVIEW_COMMAND", ""}):
-            view["headline"] = "SSH-Auftrag zur Prüfung" if "error" not in preview else "SSH-Auftrag prüfen"
-            view["next_step"] = "Ziel, Befehle und Risikostufen stehen in der SSH-Vorschau."
+            if preview.get("advisory"):
+                view["headline"] = "ZFS-Befehl zur Prüfung"
+                if chat["online"]:
+                    view["next_step"] = "Originalbefehl und Risikobewertung stehen in der SSH-Vorschau."
+            else:
+                view["headline"] = "SSH-Auftrag zur Prüfung" if "error" not in preview else "SSH-Auftrag prüfen"
+                view["next_step"] = "Ziel, Befehle und Risikostufen stehen in der SSH-Vorschau."
         suggestion = outbox.suggested_reply(tab_id, conversation_id, answer["message_id"], answer["sha256"]) if current else None
         return {
             "title": chat["title"], "online": chat["online"], "current": current,

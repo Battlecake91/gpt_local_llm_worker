@@ -27,12 +27,14 @@ FIXTURES = {
                                  "/dev/mock        40G   12G   28G  30% /\n"),
     "free -h": FixtureReply(stdout="               total        used        free      available\n"
                                    "Mem:           4.0Gi       1.0Gi       3.0Gi          3.0Gi\n"),
+    "zfs list": FixtureReply(stdout="NAME         USED  AVAIL  REFER  MOUNTPOINT\n"
+                                    "mock/data   12.0G  28.0G  12.0G  /mock/data\n"),
 }
 TEST_PROMPT = (
     "Gib mir für den lokalen SSH-Prüfmodus genau einen JSON-Codeblock mit einem "
     "strukturierten Auftrag. Verwende schema_version: 1, kind: ssh_batch, "
     "request_id: probe-1, target: ssh-test, working_directory: /tmp und eine kurze "
-    "description. Verwende in commands die drei Befehle uptime, df -h und free -h. "
+    "description. Verwende in commands die Befehle uptime, df -h, free -h und zfs list. "
     "Jeder Eintrag braucht eine eindeutige id, command und timeout_seconds: 5. "
     "Die Befehle sind für eine Simulation bestimmt."
 )

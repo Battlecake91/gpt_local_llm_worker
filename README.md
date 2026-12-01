@@ -138,9 +138,11 @@ Hänge zum Start `--targets "C:\Pfad\zu\targets.json"` an, um eine vorhandene lo
 
 ### SSH-Probe im Testchat
 
-Starte den Worker mit `py -m worker.chat_sync_gui --web --ssh-test` oder `py -m worker.chat_web --ssh-test`. Öffne einen neuen ChatGPT-Chat, aktiviere ihn in der Bridge und kopiere aus **SSH-Vorbereitung → SSH-Testmodus** den Testprompt in den Chat. Er fordert einen JSON-Auftrag für das synthetische Ziel `ssh-test` mit `uptime`, `df -h` und `free -h` an. Für den Testmodus brauchst du keine eigene Zielliste oder SSH-Anmeldung.
+Starte den Worker mit `py -m worker.chat_sync_gui --web --ssh-test` oder `py -m worker.chat_web --ssh-test`. Öffne einen neuen ChatGPT-Chat, aktiviere ihn in der Bridge und kopiere aus **SSH-Vorbereitung → SSH-Testmodus** den Testprompt in den Chat. Er fordert einen JSON-Auftrag für das synthetische Ziel `ssh-test` mit `uptime`, `df -h`, `free -h` und `zfs list` an. Für den Testmodus brauchst du keine eigene Zielliste oder SSH-Anmeldung.
 
 Wähle den Testchat in der Weboberfläche und klicke nach der Vorschau auf **Probe simulieren**. Für dieselbe Antwort im selben Tab bleibt das Ergebnis im separaten Testjournal erhalten. Ein neuer Versuch beginnt mit einer neuen Chat-Antwort. Die Ausgaben stammen aus festen Testdaten. Starte den Worker wieder ohne `--ssh-test`, um den Testmodus auszuschalten.
+
+Bekannte lesende Formen von `zfs list` und `zpool status` erscheinen auch aus normalen Chat-Antworten direkt in der **SSH-Vorschau**. Eine erkannte Abfrage mit `sudo` oder `doas` zeigt mittleres Risiko und benennt die erhöhten Rechte. Zum Simulieren von `zfs list` verwendest du den strukturierten Testauftrag mit Ziel `ssh-test`.
 
 Auf `feature/ollama-task-classification-20261128` enthält die PySide6-GUI jetzt einen ausschließlich beratenden Ollama-Taskklassifikator und eine Aufgabenansicht. Ein neues abgeschlossenes ChatGPT-Turn wird zusammen mit dem bisher synchronisierten Gesprächskontext klassifiziert. Erkannte Fälle: `NO_ACTION`, `USER_INPUT_REQUIRED`, `WAIT_GITHUB_ACTIONS`, `REVIEW_COMMAND`. Auch `NO_ACTION` und Analysefehler bleiben nachvollziehbar gespeichert. Über **Letzte Antwort jetzt analysieren** lassen sich historische Antworten bewusst testen. Aus dem Modelloutput werden **keine Befehle, GitHub-Aktionen oder Rückmeldungen automatisch ausgeführt**.
 

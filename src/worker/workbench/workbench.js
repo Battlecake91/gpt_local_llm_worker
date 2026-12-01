@@ -243,6 +243,14 @@ function renderSsh(preview, answer, endpoint) {
   if (!preview) return;
   section.append(node("h2", "SSH-Vorschau"), node("span",
     preview.test ? "SSH-Testziel · Offline-Simulation" : "Prüfmodus · Ausführung gesperrt", "pill warning"));
+  if (preview.advisory) {
+    section.append(node("p", "Befehle aus der Chat-Antwort", "meta"));
+    for (const command of preview.commands) {
+      section.append(node("span", riskLabel(command.risk), command.risk === "LOW" ? "pill" : "pill warning"),
+        node("pre", command.text), node("p", command.reason, "meta"));
+    }
+    return;
+  }
   if (preview.error) {
     const explanation = {
       host_not_allowlisted: "Das SSH-Ziel steht nicht in der konfigurierten Zielliste.",
@@ -276,7 +284,7 @@ function renderSsh(preview, answer, endpoint) {
         if (command.stderr) section.append(node("pre", command.stderr));
       }
     } else if (!supported) {
-      section.append(node("p", "Im Testmodus verfügbar sind uptime, df -h und free -h.", "turn"));
+      section.append(node("p", "Im Testmodus verfügbar sind uptime, df -h, free -h und zfs list.", "turn"));
     } else if (status === "UNKNOWN" || status === "RUNNING") {
       section.append(node("p", "Der frühere Test hat kein bestätigtes Ergebnis. Fordere eine neue Antwort im Testchat an.", "turn"));
     } else {
@@ -308,7 +316,9 @@ function renderDetail(detail, endpoint) {
   const task = byId("task");
   task.replaceChildren(node("h2", view.headline), node("p", view.next_step, "message"));
   if (detail.task?.reason) task.append(node("p", detail.task.reason, "muted message"));
-  for (const command of detail.ssh ? [] : detail.task?.commands || []) {
+  const previewed = new Set(detail.ssh?.advisory ? detail.ssh.commands.map(command => command.text) : []);
+  const commands = detail.ssh && !detail.ssh.advisory && !detail.ssh.error ? [] : detail.task?.commands || [];
+  for (const command of commands.filter(command => !previewed.has(command.text))) {
     task.append(node("span", riskLabel(command.risk), "pill"),
       node("pre", command.text), node("p", command.risk_reason, "meta"));
   }

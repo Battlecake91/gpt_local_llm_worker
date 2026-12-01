@@ -986,6 +986,10 @@ def test_command_analysis_preserves_full_powershell_and_ordered_bash(tmp_path):
 
 @pytest.mark.parametrize(("command", "expected"), [
     ("sudo systemctl status jellyfin", "HIGH"), ("Remove-Item ./data", "HIGH"),
+    ("sudo zfs destroy tank/data", "HIGH"),
+    ('ssh -t operator@nas "sudo zfs list; zfs destroy tank/data"', "HIGH"),
+    ('ssh -o ProxyCommand=helper operator@nas "zfs list"', "UNKNOWN"),
+    ('ssh -t operator@nas "sudo zfs list $(whoami)"', "HIGH"),
     ("helper --inspect", "UNKNOWN"), ("uptime > output", "UNKNOWN"),
     ("systemctl restart jellyfin", "MEDIUM"),
 ])
@@ -996,6 +1000,23 @@ def test_model_cannot_lower_deterministic_risk(tmp_path, command, expected):
             f"```shell\n{command}\n```"))
     assert result.commands[0].risk == expected
     assert result.commands[0].risk_reason
+
+
+@pytest.mark.parametrize(("command", "risk", "shell"), [
+    ("zfs list", "LOW", "shell"),
+    ("zpool status -v tank", "LOW", "shell"),
+    ("sudo zfs list -o name,used,avail,refer,mountpoint", "MEDIUM", "shell"),
+    ('ssh -t operator@nas "sudo zfs list -t all -o name,used,avail,refer,mountpoint,creation -s name"',
+     "MEDIUM", "ssh"),
+])
+def test_known_zfs_reads_use_local_risk_even_if_model_reports_high(tmp_path, command, risk, shell):
+    decision = structured("REVIEW_COMMAND", commands=[command], risk="HIGH")
+    with client_with_answer(decision, []) as client:
+        result = ChatTaskClassifier(profile(tmp_path), client, allowed_hosts={"nas"}).classify(messages(command))
+    assert (result.commands[0].risk, result.commands[0].shell) == (risk, shell)
+    if shell == "ssh":
+        assert result.target == "nas"
+    assert result.requires_user_approval
 
 
 @pytest.mark.parametrize("invented_or_partial", ["reboot", "uptime"])
