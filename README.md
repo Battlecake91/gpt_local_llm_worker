@@ -146,16 +146,18 @@ Bekannte lesende Formen von `zfs list` und `zpool status` erscheinen auch aus no
 
 ### Erster SSH-Verbindungstest mit Sudo
 
-Der lokale Prüfbefehl verwendet einen Eintrag aus einer [Zielliste mit separat verifiziertem Hostschlüssel](#ssh-host-allowlist-lokal-anlegen-noch-keine-ssh-ausführung) und den ausdrücklich gewählten SSH-Anmeldeschlüssel. Verwende für den Verbindungstest eine echte Zielliste. Die mitgelieferten Vorschauadressen unter `.invalid` sind für die Ausführung gesperrt.
+Wenn `nas` bereits als OpenSSH-Alias eingerichtet ist, kannst du den ED25519-Hostschlüssel aus `known_hosts` übernehmen. Ermittle zuerst den Fingerprint auf der vertrauenswürdigen NAS-Konsole mit `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub -E sha256`. Übernimm den ausgegebenen Wert ab `SHA256:`. Der Prüfbefehl vergleicht ihn mit dem Schlüssel in `known_hosts`.
 
 ```powershell
-$targets = 'C:\Pfad\zu\targets.json'
+$fingerprint = Read-Host 'ED25519-Fingerprint von der NAS-Konsole (SHA256:...)'
 $identity = Join-Path $env:USERPROFILE '.ssh\id_ed25519_nas'
-py -m worker.ssh_zpool_probe --targets $targets --target nas --identity $identity --dry-run
-py -m worker.ssh_zpool_probe --targets $targets --target nas --identity $identity --execute
+py -m worker.ssh_zpool_probe --target nas --identity $identity --host-fingerprint $fingerprint --dry-run
+py -m worker.ssh_zpool_probe --target nas --identity $identity --host-fingerprint $fingerprint --execute
 ```
 
 `--dry-run` prüft die lokale Konfiguration und baut keine Verbindung auf. `--execute` verbindet sich einmalig und führt `sudo -k -- zpool status` aus. Gib das Sudo-Passwort, falls der Server es verlangt, erst bei der Abfrage im Terminal ein. Der Exitcode und die Ausgabe stehen dort. Mit Strg+C kannst du abbrechen. Die Probe endet nach spätestens 120 Sekunden. Der Worker übernimmt weder die Eingabe noch die Ausgabe in den Chat. Der Einstieg steht auch in der Weboberfläche unter **SSH-Vorbereitung**.
+
+Mit einer bereits [eingerichteten Zielliste](#ssh-host-allowlist-lokal-anlegen-noch-keine-ssh-ausführung) kannst du alternativ `--targets` mit deren absolutem Dateipfad angeben. Die Vorschauadressen unter `.invalid` sind für die echte Ausführung gesperrt.
 
 Auf `feature/ollama-task-classification-20261128` enthält die PySide6-GUI jetzt einen ausschließlich beratenden Ollama-Taskklassifikator und eine Aufgabenansicht. Ein neues abgeschlossenes ChatGPT-Turn wird zusammen mit dem bisher synchronisierten Gesprächskontext klassifiziert. Erkannte Fälle: `NO_ACTION`, `USER_INPUT_REQUIRED`, `WAIT_GITHUB_ACTIONS`, `REVIEW_COMMAND`. Auch `NO_ACTION` und Analysefehler bleiben nachvollziehbar gespeichert. Über **Letzte Antwort jetzt analysieren** lassen sich historische Antworten bewusst testen. Aus dem Modelloutput werden **keine Befehle, GitHub-Aktionen oder Rückmeldungen automatisch ausgeführt**.
 
