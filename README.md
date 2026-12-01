@@ -327,6 +327,8 @@ Bei aktivierter **Autoantwort für diesen Chat** überwacht der Worker einen akt
 
 Im Browser lässt sich die Autoantwort pro Chat umschalten. **„grün“ senden**, **„rot“ senden** oder **„Weiter“ senden** stellen genau den sichtbaren Vorschlag für die aktuelle Nachricht in die Warteschlange. Der Versandverlauf zeigt, ob die Bridge den Beitrag im Chat bestätigt hat. Aktuelle Rückfragen und Befehlsprüfungen stehen unter **Deine Aktionen**. Ältere Hinweise und Fortsetzungen lassen sich eingeblendet gemeinsam als gesehen markieren. Zum Start `py -m worker.chat_sync_gui --web` verwenden und **Weboberfläche öffnen** wählen oder `py -m worker.chat_web` starten. Ein Worker-Neustart mit der vorhandenen Bridge genügt.
 
+Ein Abschlussbericht wie „CI bestanden“ mit ausdrücklich offenen Entwicklungsarbeiten wird als **Dann weiter** angezeigt. Beim nächsten Sync kann der Worker einen solchen aktuellen Bericht neu einordnen, wenn dafür bislang nur ein unbestätigter Überwachungsvorschlag gespeichert war.
+
 Zum Update die GUI schließen, `fix/reliable-worker-actions-20261130` auschecken und mit `py -m worker.chat_sync_gui` neu starten. Die Bridge 0.2.3 kann weiterverwendet werden. Für den Rollback die GUI schließen, `fix/automatic-github-monitoring-20261130` auschecken und die GUI neu starten. Die zusätzliche SQLite-Spalte kann bestehen bleiben.
 
 Zum Rollback die GUI schließen, die Erweiterung deaktivieren, auf `feature/gui-readability-polish-20261129` wechseln, `extension-active/` neu laden und die GUI wieder starten. Neue Outbox-Datensätze bleiben in SQLite für diese Version gespeichert. Einen offenen Entwurf bei Bedarf vor dem Wechsel verwerfen.

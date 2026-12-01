@@ -15,6 +15,8 @@ from worker.chat_task_classifier import (
     ChatTaskClassifier, ClassificationError, TaskDecision, assemble_context
 )
 from worker.chat_tasks import ChatTaskEngine, TaskLedger, identity
+from worker.github_run_monitor import GitHubRunMonitor
+from worker.github_task_links import TaskRunLinks
 from worker.task_dashboard import task_view
 
 
@@ -650,6 +652,84 @@ def test_current_saved_ci_colour_request_is_repaired_without_guessing_a_run(tmp_
     assert view["headline"] == "PR-Checks abwarten"
     assert "GitHub-Link" in view["next_step"]
     assert view["url"] is None and not view["can_approve"]
+
+
+FINISHED_RUN = "https://github.com/acme/heating/actions/runs/46702913944"
+CI_DONE = (
+    f"CI bestanden [Heating regression #30]({FINISHED_RUN}) ist grün. "
+    "Damit sind die Regressionstests für die beschleunigte Sollwertübernahme bestanden.\n\n"
+    "**PR #11 ist gemergt.** Neuer Master-Stand: `dd78bdc2df4cf93260c872aa930cc595c41df8c1`.\n\n"
+    "Damit sind die drei wichtigsten Korrekturen bereit für das gemeinsame Deployment:\n\n"
+    "- Wiederherstellung nach Zigbee-Timeouts.\n"
+    "- Konsistente aktive Raumauswahl.\n"
+    "- Beschleunigte Stellwertübernahme bei geändertem Raumsollwert.\n\n"
+    "Beim Deployment müssen wir fünf ioBroker-Skripte und den Snapshot-Collector aktualisieren. "
+    "Dabei wird die produktive Publisher-Freigabe ausdrücklich erhalten.\n\n"
+    "Die schnellere Zeitplanübertragung und die weitere Verbesserung der Fehlerklassifikation sind noch offen. "
+    "Die bisherigen Änderungen sind automatisiert getestet, aber noch nicht auf dem NAS installiert."
+)
+
+
+@pytest.mark.parametrize("tracking", ["", "?utm_source=chatgpt.com"])
+def test_completed_ci_with_open_development_is_continuation_without_ollama(tmp_path, tracking):
+    requests = []
+    answer = CI_DONE.replace(FINISHED_RUN, FINISHED_RUN + tracking)
+    conversation = messages(answer)
+    conversation[0]["text"] = "grün"
+    with client_with_answer(structured("WAIT_GITHUB_ACTIONS"), requests) as client:
+        decision = ChatTaskClassifier(profile(tmp_path), client).classify(conversation)
+    assert not requests
+    assert decision.action == "CONTINUE_REQUIRED" and decision.title == "Dann weiter"
+    assert decision.suggested_next_step == (
+        "Die schnellere Zeitplanübertragung und die weitere Verbesserung der Fehlerklassifikation weiterbearbeiten."
+    )
+    assert decision.github_run_url is None and not decision.requires_user_approval
+
+
+@pytest.mark.parametrize(("answer", "action"), [
+    (f"CI bestanden [Workflow]({FINISHED_RUN}) ist grün.", "NO_ACTION"),
+    (CI_DONE + "\n\nBitte bestätige das produktive Deployment.", "USER_INPUT_REQUIRED"),
+    (CI_DONE + "\n\n[Neuer PR](https://github.com/acme/heating/pull/12)\n\n"
+     "Bitte den CI-Workflow überwachen und grün oder rot melden.", "WAIT_GITHUB_ACTIONS"),
+])
+def test_completed_ci_preserves_explicit_user_and_next_ci_actions(tmp_path, answer, action):
+    with client_with_answer(structured("USER_INPUT_REQUIRED", required_input="Freigabe erteilen"), []) as client:
+        decision = ChatTaskClassifier(profile(tmp_path), client).classify(messages(answer))
+    assert decision.action == action
+    if action == "WAIT_GITHUB_ACTIONS":
+        assert decision.github_run_url is None
+        assert decision.github_pull_checks_url == "https://github.com/acme/heating/pull/12/checks"
+
+
+@pytest.mark.parametrize("approved", [False, True])
+def test_current_completed_ci_repairs_stale_monitor_proposal_only_if_unapproved(tmp_path, approved):
+    store = ChatStore(tmp_path / "saved.sqlite")
+    turn = snapshot(reply=CI_DONE)
+    turn.messages[0].text = "grün"
+    store.put(turn)
+    ledger = TaskLedger(store)
+    monitor = GitHubRunMonitor(store, start_thread=False)
+    links = TaskRunLinks(store, monitor)
+    messages = store.messages(19)
+    answer = messages[-1]
+    key = identity("chat-123", answer)
+    assert ledger.begin(19, "chat-123", answer)
+    ledger.update(key, "DONE", TaskDecision(
+        "WAIT_GITHUB_ACTIONS", "Überwachen", "Fixture", "", False, github_run_url=FINISHED_RUN,
+        run_resolution="selected",
+    ))
+    assert links.propose(ledger.list()[0], store.list()[0], messages)
+    if approved:
+        assert links.approve(key, expected_url=FINISHED_RUN) == FINISHED_RUN
+    ledger.repair_current_ci_tasks()
+    task, = ledger.list()
+    assert task["task_id"] == key
+    if approved:
+        assert task["action"] == "WAIT_GITHUB_ACTIONS" and links.get(key)["approved"]
+    else:
+        assert task["action"] == "CONTINUE_REQUIRED" and links.get(key) is None
+        view = task_view(task, None)
+        assert view["headline"] == "Dann weiter" and view["can_approve"] is False
 
 
 @pytest.mark.parametrize("observed", [False, True])

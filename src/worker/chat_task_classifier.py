@@ -12,7 +12,7 @@ from pathlib import Path
 
 import httpx
 
-from worker.chat_continuation import implementation_checkpoint
+from worker.chat_continuation import CONTINUATION_BLOCK, USER_HOLD, implementation_checkpoint
 from worker.ollama_analysis import AnalysisError, CommandSource, ProfileStore, command_sources, match_commands
 from worker.command_review import CommandReview, review, target_for
 from worker.github_run_monitor import extract_run_urls, parse_run_url, GitHubMonitorError
@@ -69,7 +69,7 @@ LABELLED_ACTIONS_LINK = re.compile(
 )
 CI_PENDING = re.compile(
     r"\b(?:sobald|bis|wenn)\s+(?:die\s+)?(?:ci|checks|pipeline)\s+(?:grün|green|fertig|durch|abgeschlossen)"
-    r"|\b(?:ci|checks|pipeline)\s+(?:läuft|laufen|steht\s+aus|pending|in_progress)\b",
+    r"|\b(?:ci|checks|pipeline)\s+(?:läuft|laufen|steht\s+aus|ausstehend|pending|in_progress)\b",
     re.IGNORECASE,
 )
 CI_MONITOR_REQUEST = re.compile(r"\b(?:ci(?:-workflow)?|workflow|pr-checks)\s+überwachen\b", re.IGNORECASE)
@@ -97,6 +97,21 @@ POWERSHELL_VERB = re.compile(
     r"^(?:add|clear|copy|disable|enable|enter|exit|export|find|format|get|import|install|invoke|"
     r"join|measure|move|new|open|read|receive|remove|rename|reset|resolve|restart|restore|"
     r"save|select|send|set|show|split|start|stop|test|uninstall|update|wait|where|write)-", re.IGNORECASE)
+CI_COMPLETED_REPORT = re.compile(
+    r"\A[ \t\r\n]*(?:\*\*)?(?:ci|checks|pipeline) (?:bestanden|erfolgreich abgeschlossen)\b",
+    re.IGNORECASE,
+)
+REPORTED_OPEN_WORK = re.compile(
+    r"^[ \t]*(?P<step>(?:die|der|das) [^.?!\r\n]{1,200}?) (?:ist|sind) (?:noch |weiterhin )?offen(?=[.!?\r\n]|$)",
+    re.IGNORECASE | re.MULTILINE,
+)
+REPORTED_USER_BLOCK = re.compile(
+    r"\?|\b(?:bitte|bevor|sobald|ich brauche|wir benötigen|"
+    r"du (?:musst|sollst)|warte\w* auf|freigabe (?:fehlt|steht aus|erforderlich))\b", re.IGNORECASE)
+PRESERVED_PUBLISHER_STATE = re.compile(
+    r"\bdie produktive Publisher-Freigabe ausdrücklich erhalten\b", re.IGNORECASE)
+PRODUCTION_STEP = re.compile(
+    r"\b(?:deployment|rollout|installation|neustart|produktiv\w*|freigabe\w*)\b", re.IGNORECASE)
 
 
 class ClassificationError(ValueError):
@@ -143,12 +158,19 @@ def pending_ci(answer: str, sources: list[CommandSource] | None = None, *,
             return None
     elif result_request_only or not (CI_PENDING.search(answer) or CI_MONITOR_REQUEST.search(answer)):
         return None
-    pull_urls = {match[1] + "/checks" for match in PULL_LINK.finditer(answer)}
-    for link in LABELLED_ACTIONS_LINK.finditer(answer):
+    evidence = answer
+    if CI_COMPLETED_REPORT.match(answer):
+        headline, *remaining = re.split(r"\r?\n[ \t]*\r?\n", answer.strip(), maxsplit=2)
+        if not extract_run_urls(headline) and remaining and re.search(
+                r"\b(?:ist grün|ist rot|bestanden)\b", remaining[0], re.IGNORECASE):
+            remaining = remaining[1:]
+        evidence = "\n\n".join(remaining)
+    pull_urls = {match[1] + "/checks" for match in PULL_LINK.finditer(evidence)}
+    for link in LABELLED_ACTIONS_LINK.finditer(evidence):
         numbers = set(PR_NUMBER.findall(link["label"]))
         pull_urls.update(f"{link['repo']}/pull/{number}/checks" for number in numbers)
-    mentions_pull = bool(pull_urls or PULL_REFERENCE.search(answer))
-    runs = extract_run_urls(answer)
+    mentions_pull = bool(pull_urls or PULL_REFERENCE.search(evidence))
+    runs = extract_run_urls(evidence)
     if not mentions_pull and not (report_requested and (runs or CI_RESULT_CONTEXT.search(answer))):
         return None
     if sources is None:
@@ -168,6 +190,31 @@ def pending_ci(answer: str, sources: list[CommandSource] | None = None, *,
     return TaskDecision("WAIT_GITHUB_ACTIONS", "PR-Checks abwarten",
                         "Die Antwort knüpft den nächsten Schritt an das CI-Ergebnis des Pull Requests.",
                         "", truncated, run_resolution="pull_request", github_pull_checks_url=checks)
+
+
+def completed_ci(answer: str, preceding: str, sources: list[CommandSource] | None = None, *,
+                 truncated: bool = False) -> TaskDecision | None:
+    if not CI_COMPLETED_REPORT.match(answer) or USER_HOLD.search(preceding):
+        return None
+    prose = re.sub(r"https://[^\s)]+", "", answer)
+    if (CI_PENDING.search(prose) or CI_MONITOR_REQUEST.search(prose) or CI_RESULT_REQUEST.search(prose)
+            or CI_ADDITIONAL_USER_STEP.search(prose) or REPORTED_USER_BLOCK.search(prose)
+            or CONTINUATION_BLOCK.search(PRESERVED_PUBLISHER_STATE.sub("", prose))):
+        return None
+    if sources is None:
+        sources = reviewable_sources(answer)
+    if sources:
+        return None
+    remaining = REPORTED_OPEN_WORK.search(prose)
+    if remaining and not PRODUCTION_STEP.search(remaining["step"]):
+        return TaskDecision(
+            "CONTINUE_REQUIRED", "Dann weiter", "Die CI wird als abgeschlossen gemeldet. Entwicklungsarbeit bleibt offen.",
+            "", truncated, suggested_next_step=remaining["step"] + " weiterbearbeiten.",
+        )
+    if remaining:
+        return None
+    return TaskDecision("NO_ACTION", "CI-Abschluss gemeldet",
+                        "Die Antwort meldet ein abgeschlossenes CI-Ergebnis.", "", truncated)
 
 
 def assemble_context(messages: list[dict]) -> tuple[list[dict], bool]:
@@ -252,10 +299,12 @@ class ChatTaskClassifier:
         context, truncated = assemble_context(messages)
         answer = context[-1]["text"]
         sources = reviewable_sources(answer)[:64]
-        if pending := pending_ci(answer, sources, truncated=truncated):
-            return pending
         preceding = next((turn["text"] for turn in reversed(context[:-1])
                           if turn["role"] == "user"), "")
+        if pending := pending_ci(answer, sources, truncated=truncated):
+            return pending
+        if completed := completed_ci(answer, preceding, sources, truncated=truncated):
+            return completed
         repeated = repeated_command_sources(context, sources)
         repeated_explanation = (
             [turn["role"] for turn in context[-3:]] == ["assistant", "user", "assistant"]

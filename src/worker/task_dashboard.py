@@ -74,6 +74,8 @@ def task_view(task: dict | None, link: dict | None, *, pull_result: dict | None 
             if task.get("suggested_next_step"):
                 result["next_step"] += "\nAnschließend " + task["suggested_next_step"]
         elif action == "CONTINUE_REQUIRED":
+            if title == "Dann weiter":
+                result["headline"] = title
             result["next_step"] = task.get("suggested_next_step") or "Du kannst die Arbeit in ChatGPT fortsetzen."
         elif action == "REVIEW_COMMAND":
             result["next_step"] = "Befehl prüfen. Ausführung noch nicht verfügbar."

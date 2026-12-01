@@ -108,6 +108,8 @@ Für eine aktuelle CI-Farbmeldung fragt der Worker bei aktiviertem Chat-Opt-in d
 
 Ein eindeutiger Run-Link in derselben aktuellen Antwort mit einer ausdrücklichen Farbaufforderung kann bei aktivem Chat-Opt-in ebenfalls automatisch überwacht werden. Die vorhandene Farbantwort kann auf eine vorherige Fortsetzung mit „Weiter“ folgen. Auf „Weiter“ folgt kein weiteres automatisches „Weiter“, und auf „grün“ oder „rot“ folgt keine weitere automatische Kurzantwort.
 
+Ein klarer CI-Abschlussbericht mit einem noch offenen Entwicklungsschritt wird als **Dann weiter** angezeigt. Der Link aus dem Abschlussbericht zählt nur als Rückblick, wenn danach ein neuer CI-Auftrag genannt wird. Ein gespeicherter, noch unbestätigter Überwachungsvorschlag für den aktuellen Abschlussbericht kann beim nächsten Sync korrigiert werden. Eine ausdrücklich erteilte Run-Freigabe bleibt maßgeblich.
+
 ## Lokale Workbench-API
 
 `/workbench/api` verlangt das flüchtige Bearer-Token aus dem lokalen Startlink. `GET /overview` liefert Chats, aktuelle und ältere Hinweise, CI-Ergebnisse und Zustellbelege sowie SSH-Zielaliase. `GET /chats/{tab_id}/{conversation_id}` liefert die letzte Antwort, den Chatverlauf und einen gegebenenfalls verfügbaren Kurzvorschlag. `POST /chats/{tab_id}/{conversation_id}/action` akzeptiert `analyse`, `watch_ci` und `send_reply` zusammen mit Nachrichten-ID und SHA-256. `watch_ci` verlangt die angezeigte Run-URL. `send_reply` verlangt den unveränderten Kurzvorschlag. Bei geänderter Antwort oder abweichender Zuordnung folgt HTTP 409. `POST /chats/{tab_id}/{conversation_id}/auto-reply` ändert die Einstellung des zugeordneten Chats. `POST /pending/{task_id}/ack` und `POST /pending/ack` markieren ausgewählte Hinweise als gesehen.

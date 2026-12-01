@@ -12,7 +12,7 @@ import time
 from collections.abc import Callable
 from dataclasses import asdict
 
-from worker.chat_task_classifier import ChatTaskClassifier, TaskDecision, pending_ci
+from worker.chat_task_classifier import ChatTaskClassifier, TaskDecision, completed_ci, pending_ci
 from worker.chat_sync import STALE_SECONDS
 
 ACTIONS_REQUIRING_USER = frozenset({"USER_INPUT_REQUIRED", "REVIEW_COMMAND", "CONTINUE_REQUIRED"})
@@ -181,15 +181,29 @@ class TaskLedger:
     def repair_current_ci_tasks(self):
         """Repair already classified live replies while retaining their identity."""
         with self.lock, self.store.connect() as db:
-            rows = db.execute("""SELECT DISTINCT t.task_id,t.action,m.text FROM chat_tasks t
+            rows = db.execute("""SELECT DISTINCT t.task_id,t.action,m.text,u.text FROM chat_tasks t
                 JOIN chats c ON c.conversation_id=t.conversation_id
                 JOIN messages m ON m.tab_id=c.tab_id AND m.message_id=t.message_id AND m.sha256=t.answer_sha256
-                WHERE t.status='DONE' AND t.action IN ('REVIEW_COMMAND','USER_INPUT_REQUIRED','NO_ACTION')
+                LEFT JOIN messages u ON u.tab_id=m.tab_id AND u.ordinal=m.ordinal-1 AND u.role='user'
+                WHERE t.status='DONE' AND t.action IN ('REVIEW_COMMAND','USER_INPUT_REQUIRED','NO_ACTION','WAIT_GITHUB_ACTIONS')
                   AND c.generating=0
                   AND m.role='assistant' AND m.complete=1 AND c.updated_at>=?
                   AND m.ordinal=(SELECT max(ordinal) FROM messages WHERE tab_id=c.tab_id)""",
                 (time.time() - STALE_SECONDS,)).fetchall()
-            for task_id, action, answer in rows:
+            has_links = db.execute("SELECT 1 FROM sqlite_master WHERE name='task_github_runs'").fetchone()
+            for task_id, action, answer, preceding in rows:
+                if action == "WAIT_GITHUB_ACTIONS":
+                    decision = completed_ci(answer, preceding or "")
+                    if decision:
+                        if not db.in_transaction:
+                            db.execute("BEGIN IMMEDIATE")
+                        approved = has_links and db.execute(
+                            "SELECT 1 FROM task_github_runs WHERE task_id=? AND approved=1", (task_id,)).fetchone()
+                        if not approved:
+                            if has_links:
+                                db.execute("DELETE FROM task_github_runs WHERE task_id=? AND approved=0", (task_id,))
+                            self.write(db, task_id, "DONE", decision)
+                    continue
                 if decision := pending_ci(answer, result_request_only=action != "REVIEW_COMMAND"):
                     self.write(db, task_id, "DONE", decision)
             # Re-extraction can add a link to the same visible reply, which
