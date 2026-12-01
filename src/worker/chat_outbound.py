@@ -193,7 +193,13 @@ class ChatOutbox:
         if action == "WAIT_GITHUB_ACTIONS":
             resolution = json.loads(details).get("run_resolution")
             if resolution == "pull_request":
-                return None
+                pull = db.execute("""SELECT url,head_sha,state FROM task_github_pull_results
+                    WHERE task_id=? AND head_sha IS NOT NULL AND state IN ('success','failure')""",
+                    (task_id,)).fetchone()
+                if not pull:
+                    return None
+                url, head, state = pull
+                return "ci-pr:" + url + "#" + head, {"success": "grün", "failure": "rot"}[state]
             run = db.execute("""SELECT l.url,r.conclusion,r.run_attempt FROM task_github_runs l
                 JOIN watched_github_runs r USING(url)
                 WHERE l.task_id=? AND l.conversation_id=? AND l.approved=1
@@ -264,14 +270,16 @@ class ChatOutbox:
                 WHERE tab_id=? AND conversation_id=? AND status='READY'
                   AND document_nonce=? AND message_id=? AND answer_sha256=?""",
                 (tab_id, conversation_id, *turn[1:4])).fetchone()
-            if job is None and turn[-1].strip().casefold() not in {"weiter", "grün", "rot"} and db.execute(
+            previous = turn[-1].strip().casefold()
+            if job is None and previous not in {"grün", "rot"} and db.execute(
                 """SELECT 1 FROM chat_auto_reply_turns t
                     JOIN chat_auto_reply s USING(conversation_id)
                     WHERE t.tab_id=? AND t.conversation_id=? AND t.nonce=? AND t.message_id=? AND t.sha256=?
                       AND t.observed=1""",
                     (tab_id, conversation_id, *turn[1:4])).fetchone():
                 proposal = self.proposal(db, conversation_id, turn)
-                if proposal and self.available(db, conversation_id, proposal[0]):
+                if (proposal and not (previous == "weiter" and proposal[1] == "Weiter")
+                        and self.available(db, conversation_id, proposal[0])):
                     job = self.insert_reply(db, tab_id, conversation_id, turn, proposal, automatic=True)
             return dict(zip(("job_id", "document_nonce", "text"), job)) if job else None
 
@@ -334,3 +342,13 @@ class ChatOutbox:
                   AND (tab_id=? OR status IN ('SENT','FAILED','CANCELLED'))
                 ORDER BY rowid DESC LIMIT 1""", (conversation_id, message_id, sha256, tab_id)).fetchone()
         return dict(zip(("job_id", "status", "error", "observed_message_id"), row)) if row else None
+
+    def fixed_reply_history(self, conversation_id: str | None = None) -> list[dict]:
+        condition = "AND conversation_id=?" if conversation_id is not None else ""
+        parameters = (conversation_id,) if conversation_id is not None else ()
+        with self.transaction() as db:
+            rows = db.execute(f"""SELECT title,conversation_id,message_id,answer_sha256,text,status,error,updated_at
+                FROM chat_outbound WHERE (reply_key IS NOT NULL OR automatic=1) AND text IN ('grün','rot','Weiter')
+                  {condition} ORDER BY updated_at DESC LIMIT 50""", parameters).fetchall()
+        fields = ("title", "conversation_id", "message_id", "sha256", "text", "status", "error", "updated_at")
+        return [dict(zip(fields, row)) for row in rows]

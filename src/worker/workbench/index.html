@@ -30,12 +30,21 @@
           <section aria-labelledby="pending-heading">
             <h2 id="pending-heading">Deine Aktionen</h2>
             <div class="stack" id="pending"></div>
+            <details class="card turn" id="archived">
+              <summary>Ältere und weitere Hinweise</summary>
+              <div id="archive"></div>
+            </details>
           </section>
           <section aria-labelledby="runs-heading">
             <h2 id="runs-heading">CI-Überwachung</h2>
             <div class="stack" id="runs"></div>
+            <div class="stack" id="pull-results"></div>
           </section>
         </div>
+        <details class="card turn" id="activity">
+          <summary>Versandverlauf</summary>
+          <div id="reply-history"></div>
+        </details>
       </section>
       <section id="chat-detail" hidden>
         <h1 id="chat-title">Chat</h1>
@@ -46,6 +55,7 @@
               <summary>Chatverlauf</summary>
               <div id="turns"></div>
             </details>
+            <section id="chat-replies" class="card" aria-label="Kurzantworten"></section>
             <section id="chat-ssh" class="card" aria-label="SSH-Vorschau" hidden></section>
           </div>
         </div>

@@ -13,7 +13,7 @@ import socket
 import sqlite3
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 import uvicorn
 from fastapi import Depends, Header, HTTPException
@@ -21,6 +21,7 @@ from fastapi.responses import FileResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from worker.chat_runtime import ChatRuntime, add_worker_options, start_runtime
+from worker.chat_outbound import OutboxError
 from worker.chat_sync import create_app
 from worker.chat_tasks import identity
 from worker.command_review import CommandSource, review
@@ -38,10 +39,21 @@ LOGGER = logging.getLogger(__name__)
 
 class ChatAction(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    kind: Literal["analyse", "watch_ci"]
+    kind: Literal["analyse", "watch_ci", "send_reply"]
     message_id: str = Field(min_length=1, max_length=512)
     sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
     url: str | None = Field(default=None, max_length=512)
+    text: Literal["grün", "rot", "Weiter"] | None = None
+
+
+class AutoReplySetting(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    enabled: bool
+
+
+class AcknowledgeActions(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    task_ids: list[Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]] = Field(min_length=1, max_length=100)
 
 
 def ssh_preview(message, targets):
@@ -78,6 +90,7 @@ def ssh_preview(message, targets):
 def mount_workbench(app, runtime: ChatRuntime, port: int) -> str:
     token = secrets.token_hex(32)
     runtime_store = runtime.store
+    outbox = runtime_store.outbox
     ledger = runtime.tasks.ledger
 
     def authorize(authorization: str | None = Header(default=None)):
@@ -108,13 +121,20 @@ def mount_workbench(app, runtime: ChatRuntime, port: int) -> str:
     @app.get("/workbench/api/overview", dependencies=auth)
     def overview():
         chats = runtime_store.list()
+        online = {chat["conversation_id"] for chat in chats if chat["online"]}
+        actions = [{**row, "label": ACTION_LABELS[row["action"]]} for row in ledger.pending_user_actions()]
+        pending = [row for row in actions if row["current"] and row["conversation_id"] in online
+                   and row["action"] != "CONTINUE_REQUIRED"]
+        pending_ids = {row["task_id"] for row in pending}
         return {
             "chats": [{key: value for key, value in chat.items() if key != "last_seen_seconds"}
                       for chat in chats],
-            "pending": [{**row, "label": ACTION_LABELS[row["action"]]}
-                        for row in ledger.pending_user_actions()],
+            "pending": pending,
+            "archived": [row for row in actions if row["task_id"] not in pending_ids][:100],
             "runs": [{key: run[key] for key in ("url", "status", "conclusion", "name", "active", "error")}
                      for run in runtime.monitor.list()],
+            "pull_results": runtime.links.pull_results(),
+            "reply_history": outbox.fixed_reply_history(),
             "ssh_targets": sorted(runtime.targets),
         }
 
@@ -130,7 +150,8 @@ def mount_workbench(app, runtime: ChatRuntime, port: int) -> str:
             link = runtime.links.status(task_id) if task else None
             current = bool(chat["online"] and not chat["generating"] and answer
                            and answer is latest and answer["complete"])
-        view = task_view(task, link, pull_status=runtime.links.pull_status(task_id))
+        pull_result = runtime.links.pull_result(task_id)
+        view = task_view(task, link, pull_result=pull_result)
         view["can_approve"] = view["can_approve"] and current
         if chat["generating"]:
             view["headline"] = "ChatGPT antwortet"
@@ -141,12 +162,21 @@ def mount_workbench(app, runtime: ChatRuntime, port: int) -> str:
         if preview and (not task or task["action"] in {"NO_ACTION", "REVIEW_COMMAND", ""}):
             view["headline"] = "SSH-Auftrag zur Prüfung" if "error" not in preview else "SSH-Auftrag prüfen"
             view["next_step"] = "Ziel, Befehle und Risikostufen stehen in der SSH-Vorschau."
+        suggestion = outbox.suggested_reply(tab_id, conversation_id, answer["message_id"], answer["sha256"]) if current else None
         return {
             "title": chat["title"], "online": chat["online"], "current": current,
             "view": view, "answer": answer, "messages": messages[-20:], "task": task,
             "ssh": preview,
-            "auto_reply": runtime_store.outbox.auto_enabled(conversation_id),
+            "auto_reply": outbox.auto_enabled(conversation_id), "reply_suggestion": suggestion,
+            "reply_history": outbox.fixed_reply_history(conversation_id), "pull_result": pull_result,
         }
+
+    @app.post("/workbench/api/chats/{tab_id}/{conversation_id}/auto-reply", dependencies=auth)
+    def set_auto_reply(tab_id: int, conversation_id: str, setting: AutoReplySetting):
+        with runtime_store.lock:
+            find_chat(tab_id, conversation_id)
+            outbox.set_auto(conversation_id, setting.enabled)
+        return {"ok": True}
 
     @app.post("/workbench/api/chats/{tab_id}/{conversation_id}/action", dependencies=auth)
     def chat_action(tab_id: int, conversation_id: str, action: ChatAction):
@@ -161,6 +191,13 @@ def mount_workbench(app, runtime: ChatRuntime, port: int) -> str:
                 if not runtime.tasks.enqueue(tab_id, manual=True, conversation_id=conversation_id,
                                              message_key=(action.message_id, action.sha256)):
                     raise HTTPException(409, "analysis_already_running")
+            elif action.kind == "send_reply":
+                if action.text is None:
+                    raise HTTPException(422, "displayed_reply_required")
+                try:
+                    outbox.send_suggestion(tab_id, conversation_id, action.message_id, action.sha256, action.text)
+                except OutboxError as exc:
+                    raise HTTPException(409, str(exc)) from exc
             else:
                 if action.url is None:
                     raise HTTPException(422, "displayed_run_url_required")
@@ -173,6 +210,12 @@ def mount_workbench(app, runtime: ChatRuntime, port: int) -> str:
     @app.post("/workbench/api/pending/{task_id}/ack", dependencies=auth)
     def acknowledge(task_id: str):
         ledger.acknowledge_user_action(task_id)
+        return {"ok": True}
+
+    @app.post("/workbench/api/pending/ack", dependencies=auth)
+    def acknowledge_many(body: AcknowledgeActions):
+        pending_ids = {row["task_id"] for row in ledger.pending_user_actions()}
+        ledger.acknowledge_user_actions([key for key in set(body.task_ids) if key in pending_ids])
         return {"ok": True}
 
     return f"http://127.0.0.1:{port}/workbench/#{token}"

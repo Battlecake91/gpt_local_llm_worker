@@ -13,7 +13,7 @@ from worker.github_run_monitor import GitHubMonitorError, parse_run_url, extract
 from worker.chat_sync import STALE_SECONDS
 from worker.chat_task_classifier import REPEAT, TaskDecision, canonical_pull_checks, pending_ci
 from worker.chat_tasks import TaskLedger, identity
-from worker.github_pull_checks import verify_pull_run
+from worker.github_pull_checks import read_pull_checks
 
 MONITOR = r"(?:überwach\w*|beobacht\w*|verfolg\w*|monitor\w*|watch|await)"
 DIRECT_REQUEST = re.compile(
@@ -125,10 +125,10 @@ class TaskRunLinks:
             if "chat_title" not in {row[1] for row in db.execute("PRAGMA table_info(task_github_runs)")}:
                 db.execute("ALTER TABLE task_github_runs ADD COLUMN chat_title TEXT NOT NULL DEFAULT ''")
 
-    def pending_pull_requests(self, db):
+    def pending_ci_requests(self, db):
         return db.execute("""SELECT t.task_id,c.tab_id,c.conversation_id,c.title,
                    m.message_id,m.sha256,m.text,d.nonce,
-                   json_extract(t.analysis_details,'$.github_pull_checks_url')
+                   json_extract(t.analysis_details,'$.github_pull_checks_url'),t.github_run_url
             FROM chats c JOIN chat_tab_documents d USING(tab_id)
             JOIN chat_auto_reply s ON s.conversation_id=c.conversation_id
             JOIN messages m ON m.tab_id=c.tab_id
@@ -137,50 +137,71 @@ class TaskRunLinks:
             WHERE c.updated_at>=? AND c.generating=0 AND m.role='assistant' AND m.complete=1
               AND m.ordinal=(SELECT max(ordinal) FROM messages WHERE tab_id=c.tab_id)
               AND t.status='DONE' AND t.action='WAIT_GITHUB_ACTIONS'
-              AND json_extract(t.analysis_details,'$.run_resolution')='pull_request'
-              AND json_extract(t.analysis_details,'$.github_pull_checks_url') IS NOT NULL
+              AND ((json_extract(t.analysis_details,'$.run_resolution')='pull_request'
+                    AND json_extract(t.analysis_details,'$.github_pull_checks_url') IS NOT NULL)
+                OR (json_extract(t.analysis_details,'$.run_resolution')='unique' AND t.github_run_url IS NOT NULL))
               AND NOT EXISTS (SELECT 1 FROM task_github_runs l WHERE l.task_id=t.task_id AND l.approved=1)
+              AND NOT EXISTS (SELECT 1 FROM task_github_pull_results r WHERE r.task_id=t.task_id
+                AND r.state IN ('success','failure','unknown'))
             ORDER BY t.task_id""", (time.time() - STALE_SECONDS,)).fetchall()
 
-    def pull_status(self, task_id):
-        with self.lock:
-            return self.pull_progress.get(task_id, (0, None))[1]
-
-    def poll_pull_requests(self):
-        """Resolve only a current, source-backed CI result request in an opted-in chat."""
+    def pull_results(self, task_id=None):
+        condition = "WHERE r.task_id=?" if task_id is not None else ""
+        parameters = (time.time() - STALE_SECONDS, task_id) if task_id is not None else (time.time() - STALE_SECONDS,)
         with self.store.connect() as db:
-            rows = self.pending_pull_requests(db)
+            rows = db.execute(f"""SELECT r.task_id,r.url,r.head_sha,r.state,r.checks,t.chat_title,t.conversation_id,
+                EXISTS (SELECT 1 FROM chats c JOIN chat_auto_reply a USING(conversation_id)
+                    JOIN messages m USING(tab_id)
+                    WHERE c.conversation_id=t.conversation_id AND c.generating=0 AND c.updated_at>=?
+                      AND m.ordinal=(SELECT max(ordinal) FROM messages WHERE tab_id=c.tab_id)
+                      AND m.message_id=t.message_id AND m.sha256=t.answer_sha256 AND m.complete=1)
+                FROM task_github_pull_results r JOIN chat_tasks t USING(task_id)
+                {condition} ORDER BY r.updated_at DESC LIMIT 100""", parameters).fetchall()
+        return [{"task_id": r[0], "url": r[1], "head_sha": r[2],
+                 "state": r[3] if r[7] or r[3] in {"success", "failure", "unknown"} else "paused",
+                 "checks": json.loads(r[4]),
+                 "chat_title": r[5], "conversation_id": r[6]} for r in rows]
+
+    def pull_result(self, task_id):
+        return next(iter(self.pull_results(task_id)), None) if task_id else None
+
+    def poll_chat_ci(self):
+        """Check current, source-backed CI requests in opted-in chats."""
+        with self.store.connect() as db:
+            rows = self.pending_ci_requests(db)
         with self.lock:
             active = {row[0] for row in rows}
             self.pull_progress = {key: value for key, value in self.pull_progress.items() if key in active}
-            rows = [row for row in rows if self.pull_progress.get(row[0], (0, None))[0] <= time.monotonic()]
+            rows = [row for row in rows if self.pull_progress.get(row[0], 0) <= time.monotonic()]
         for row in rows:
-            task_id, tab, conversation, title, _, sha, answer, _, checks = row
+            task_id, tab, conversation, title, _, sha, answer, _, checks, run = row
             decision = pending_ci(answer, result_request_only=True)
-            if not decision or not checks or canonical_pull_checks(checks) != checks or decision.github_pull_checks_url != checks:
+            if not decision or (decision.github_pull_checks_url, decision.github_run_url) != (checks, run):
                 continue
-            state, url = verify_pull_run(checks, client=self.monitor.client)
+            if checks and canonical_pull_checks(checks) != checks:
+                continue
+            result = read_pull_checks(checks) if checks else None
             if self.monitor.stop_event.is_set():
                 return
             with self.store.lock, self.lock, self.store.connect() as db:
                 db.execute("BEGIN IMMEDIATE")
-                if row not in self.pending_pull_requests(db):
+                if row not in self.pending_ci_requests(db):
                     return
-                self.pull_progress[task_id] = (time.monotonic() + self.monitor.interval, state)
-                if url:
-                    self.monitor.enroll(db, url, refresh_completed=True, retry_error=True)
+                self.pull_progress[task_id] = time.monotonic() + self.monitor.interval
+                if result:
+                    db.execute("""INSERT INTO task_github_pull_results VALUES (?,?,?,?,?,?)
+                        ON CONFLICT(task_id) DO UPDATE SET head_sha=excluded.head_sha,state=excluded.state,
+                            checks=excluded.checks,updated_at=excluded.updated_at""",
+                        (task_id, checks, result["head_sha"], result["state"],
+                         json.dumps(result["checks"], ensure_ascii=False), time.time()))
+                else:
+                    self.monitor.enroll(db, run, refresh_completed=True, retry_error=True)
                     db.execute("""INSERT INTO task_github_runs
                         (task_id,conversation_id,tab_id,answer_sha256,url,approved,created_at,approved_at,chat_title)
                         VALUES (?,?,?,?,?,1,?,?,?)
                         ON CONFLICT(task_id) DO UPDATE SET url=excluded.url,approved=1,
                           approved_at=excluded.approved_at,tab_id=excluded.tab_id,chat_title=excluded.chat_title""",
-                        (task_id, conversation, tab, sha, url, time.time(), time.time(), title))
-                    TaskLedger.write(db, task_id, "DONE", TaskDecision(
-                        "WAIT_GITHUB_ACTIONS", "PR-Workflow überwachen",
-                        "GitHub hat den Workflow für den aktuellen Commit des Pull Requests bestätigt.",
-                        "", False, github_run_url=url, run_resolution="direct_pull_request",
-                        github_pull_checks_url=checks,
-                    ))
+                        (task_id, conversation, tab, sha, run, time.time(), time.time(), title))
             return
 
     def enroll_requested(self, tab_id: int, conversation_id: str, messages: list[dict],

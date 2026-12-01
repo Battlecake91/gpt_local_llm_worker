@@ -79,5 +79,5 @@ def start_runtime(args, parser) -> ChatRuntime:
                            direct_task=None if args.manual_github else links.enroll_requested,
                            direct_recovery=None if args.manual_github else links.recover_current)
     if not args.manual_github:
-        monitor.poll_pull_requests = links.poll_pull_requests
+        monitor.poll_chat_ci = links.poll_chat_ci
     return ChatRuntime(store, tasks, monitor, links, extension_id, bridge_token, targets)

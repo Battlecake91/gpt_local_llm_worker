@@ -51,6 +51,9 @@ p:last-child { margin-bottom: 0; }
 .muted, .meta { color: var(--muted); }
 .meta { font-size: .86rem; }
 .chat-status { display: block; }
+.check-label { display: flex; align-items: center; gap: .55rem; }
+.check-label input { width: 1.15rem; height: 1.15rem; accent-color: var(--accent); }
+#pull-results:not(:empty) { margin-top: .75rem; }
 .message { white-space: pre-wrap; }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-top: .8rem; }
 button, a { touch-action: manipulation; }

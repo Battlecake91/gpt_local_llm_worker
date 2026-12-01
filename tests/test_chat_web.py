@@ -70,6 +70,39 @@ def test_workbench_scope_host_and_origin(worker):
     assert client.get(API + "/overview", headers={**headers, "Origin": ORIGIN}).json()["chats"] == []
 
 
+def test_workbench_fixed_reply_validates_origin_and_never_queues_arbitrary_text(worker):
+    runtime, client, headers = worker
+    store = runtime.store
+    store.put(ChatSnapshot(
+        tab_id=5, conversation_id="test-chat", title="Fortsetzung", generating=False, document_nonce="1" * 36,
+        messages=[ChatMessage(role="user", message_id="prompt", text="Wie geht es weiter?", complete=True),
+                  ChatMessage(role="assistant", message_id="answer-1", text="Noch ein Schritt offen.", complete=True)],
+    ))
+    message = store.messages(5)[-1]
+    key = identity("test-chat", message)
+    runtime.tasks.ledger.begin(5, "test-chat", message)
+    runtime.tasks.ledger.update(key, "DONE", TaskDecision("CONTINUE_REQUIRED", "Fortsetzen", "Fixture", "", False))
+    origin = {"kind": "send_reply", "message_id": message["message_id"], "sha256": message["sha256"]}
+    assert client.post(DETAIL + "/auto-reply", json={"enabled": True}).status_code == 401
+    assert client.post(DETAIL + "/auto-reply", headers=headers, json={"enabled": "true"}).status_code == 422
+    assert client.post(DETAIL + "/auto-reply", headers=headers, json={"enabled": True}).status_code == 200
+    assert client.get(DETAIL, headers=headers).json()["auto_reply"] is True
+    assert client.get(DETAIL, headers=headers).json()["reply_suggestion"] == "Weiter"
+    assert client.post(DETAIL + "/action", headers=headers, json={**origin, "text": "beliebig"}).status_code == 422
+    assert client.post(DETAIL + "/action", headers=headers, json={**origin, "text": "rot"}).status_code == 409
+    assert client.post(DETAIL + "/action", headers=headers,
+                       json={**origin, "text": "Weiter", "sha256": "0" * 64}).status_code == 409
+    assert client.post(DETAIL + "/action", headers=headers, json={**origin, "text": "Weiter"}).status_code == 200
+    assert client.post(DETAIL + "/action", headers=headers, json={**origin, "text": "Weiter"}).status_code == 409
+    history = client.get(API + "/overview", headers=headers).json()
+    assert len(history["reply_history"]) == 1
+    assert history["reply_history"][0]["status"] == "READY"
+    assert history["pending"] == []
+    assert [row["task_id"] for row in history["archived"]] == [key]
+    assert client.post(API + "/pending/ack", headers=headers, json={"task_ids": [key]}).status_code == 200
+    assert client.get(API + "/overview", headers=headers).json()["archived"] == []
+
+
 def test_preview_preserves_batch_digest_and_risk_without_execution(worker):
     runtime, client, headers = worker
     batch = {"schema_version": 1, "kind": "ssh_batch", "request_id": "preview-1",

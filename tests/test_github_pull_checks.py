@@ -1,119 +1,151 @@
-"""Verify PR checks, exact run enrollment and fixed replies with isolated fixtures."""
-import httpx
+"""Commit-bound PR check aggregation and colour replies in an isolated chat."""
 import pytest
 
 from worker import github_pull_checks
 from worker.chat_sync import ChatSnapshot, ChatStore
-from worker.chat_task_classifier import pending_ci
+from worker.chat_task_classifier import TaskDecision, pending_ci
 from worker.chat_tasks import TaskLedger, identity
 from worker.github_run_monitor import GitHubRunMonitor
 from worker.github_task_links import TaskRunLinks
 from worker.task_dashboard import task_view
 
-PULL = "https://github.com/acme/heating/pull/10"
+PULL = "https://github.com/acme/heating/pull/11"
 CHECKS = PULL + "/checks"
-RUN = "https://github.com/acme/heating/actions/runs/123"
-ANSWER = "[CI für PR #10](https://github.com/acme/heating/actions)\n\nBitte das Ergebnis mit `grün` oder `rot` melden."
+RUN = "https://github.com/acme/heating/actions/runs/"
+ANSWER = (
+    "Die Anpassung der Stellintervalle ist jetzt in allen drei Aktorskripten implementiert.\n\n"
+    f"[**PR #11 – Beschleunigte Sollwertübernahme**]({PULL}) ist erstellt.\n\n"
+    "Bitte den CI-Workflow überwachen und `grün` oder `rot` melden.\n\n"
+    "**Gesamtstand**\n\nTimeout-Wiederherstellung\n\nGemergt\n\n"
+    "Snapshot-Collector\n\nAnpassung beim Deployment"
+)
 HEAD = "a" * 40
 
 
-@pytest.mark.parametrize(("scenario", "state"), [
-    ("waiting", "pending"), ("empty", "missing"), ("wrong_repo", "ambiguous"),
-    ("multiple_runs", "ambiguous"), ("wrong_pr", "unavailable"),
-    ("wrong_head", "unavailable"), ("completed", "verified"),
+def check(name, run, outcome="SUCCESS", *, required=True):
+    return {"__typename": "CheckRun", "name": name, "detailsUrl": RUN + run + "/job/1",
+            "status": "IN_PROGRESS" if outcome is None else "COMPLETED",
+            "conclusion": outcome, "isRequired": required}
+
+
+def payload(checks, *, head=HEAD, commit=HEAD, more=False, state="SUCCESS"):
+    return {"data": {"repository": {"pullRequest": {
+        "url": PULL, "headRefOid": head, "commits": {"nodes": [{"commit": {
+            "oid": commit, "statusCheckRollup": {"state": state, "contexts": {
+                "pageInfo": {"hasNextPage": more}, "nodes": checks,
+            }},
+        }}]},
+    }}}}
+
+
+@pytest.mark.parametrize(("second", "required", "rollup", "commit", "more", "expected"), [
+    ("SUCCESS", True, "SUCCESS", HEAD, False, "success"),
+    ("FAILURE", True, "FAILURE", HEAD, False, "failure"),
+    ("FAILURE", False, "FAILURE", HEAD, False, "success"),
+    (None, True, "PENDING", HEAD, False, "pending"),
+    ("SUCCESS", True, "SUCCESS", "b" * 40, False, "unavailable"),
+    ("SUCCESS", True, "SUCCESS", HEAD, True, "incomplete"),
+    ("CANCELLED", True, "FAILURE", HEAD, False, "unknown"),
 ])
-def test_pr_verification_requires_exact_repo_head_and_single_run(monkeypatch, scenario, state):
-    check = {"__typename": "CheckRun", "detailsUrl": RUN + "/job/456", "status": "COMPLETED"}
-    rollup = [check]
-    if scenario == "waiting":
-        check["status"] = "IN_PROGRESS"
-    if scenario == "empty":
-        rollup = []
-    if scenario == "wrong_repo":
-        check["detailsUrl"] = RUN.replace("acme", "other") + "/job/456"
-    if scenario == "multiple_runs":
-        rollup.append({**check, "detailsUrl": RUN.replace("/123", "/124") + "/job/457"})
-
-    def cli(*args):
-        assert args == ("pr", "view", PULL, "--json", "url,headRefOid,statusCheckRollup")
-        return {"url": PULL if scenario != "wrong_pr" else PULL + "1",
-                "headRefOid": HEAD, "statusCheckRollup": rollup}
-
-    requests = []
-
-    def api(request):
-        requests.append(request)
-        assert request.method == "GET"
-        assert str(request.url) == "https://api.github.com/repos/acme/heating/actions/runs/123"
-        return httpx.Response(200, json={
-            "id": 123, "html_url": RUN, "status": "completed", "conclusion": "success",
-            "head_sha": HEAD if scenario != "wrong_head" else "b" * 40,
-        })
-
-    monkeypatch.setattr(github_pull_checks, "github_cli_json", cli)
-    with httpx.Client(transport=httpx.MockTransport(api)) as client:
-        assert github_pull_checks.verify_pull_run(CHECKS, client=client) == (
-            state, RUN if state == "verified" else None)
-    assert len(requests) == int(scenario in {"wrong_head", "completed"})
+def test_aggregate_requires_a_verified_head_and_complete_required_checks(
+        second, required, rollup, commit, more, expected):
+    data = payload([check("Test", "123"), check("Build", "124", second, required=required)],
+                   state=rollup, commit=commit, more=more)
+    result = github_pull_checks.parse_pull_checks(data, CHECKS)
+    assert result["state"] == expected
+    if expected != "unavailable":
+        assert [row["run_url"] for row in result["checks"]] == [RUN + "123", RUN + "124"]
 
 
-@pytest.mark.parametrize("observed", [False, True])
-@pytest.mark.parametrize(("conclusion", "colour"), [("success", "grün"), ("failure", "rot")])
-@pytest.mark.parametrize("revoke", [False, True])
-def test_current_pr_is_checked_automatically_and_result_is_bound_to_the_same_chat(
-        tmp_path, monkeypatch, observed, conclusion, colour, revoke):
+def test_explicit_colour_request_from_pr11_ignores_table_labels():
+    decision = pending_ci(ANSWER, result_request_only=True)
+    assert decision.action == "WAIT_GITHUB_ACTIONS"
+    assert decision.github_pull_checks_url == CHECKS
+    assert pending_ci(ANSWER + "\n\nGet-Process", result_request_only=True) is None
+
+
+@pytest.mark.parametrize(("outcome", "colour", "observed", "revoke", "prompt"), [
+    ("SUCCESS", "grün", True, False, "Status prüfen"), ("FAILURE", "rot", True, False, "Status prüfen"),
+    ("SUCCESS", "grün", False, False, "Status prüfen"), ("SUCCESS", None, True, True, "Status prüfen"),
+    ("SUCCESS", "grün", True, False, "weiter"),
+])
+def test_monitor_repairs_pr11_and_persists_results_for_the_current_chat(
+        tmp_path, monkeypatch, outcome, colour, observed, revoke, prompt):
     store = ChatStore(tmp_path / "chat.sqlite")
     store.outbox.set_auto("chat-a", True)
-    snapshot = ChatSnapshot(tab_id=5, conversation_id="chat-a", title="PR #10", generating=False,
-                            document_nonce="1" * 36, completed_message_id="a1" if observed else None,
-                            messages=[{"role": "user", "message_id": "u1", "text": "Status", "complete": True},
-                                      {"role": "assistant", "message_id": "a1", "text": ANSWER, "complete": True}])
-    store.put(snapshot)
+    store.put(ChatSnapshot(tab_id=5, conversation_id="chat-a", title="PR #11", generating=False,
+                           document_nonce="1" * 36, completed_message_id="a1" if observed else None,
+                           messages=[{"role": "user", "message_id": "u1", "text": prompt, "complete": True},
+                                     {"role": "assistant", "message_id": "a1", "text": ANSWER, "complete": True}]))
     for event in store.completions():
         store.outbox.observe_completion(event)
         store.acknowledge_completion(event)
     ledger = TaskLedger(store)
     message = store.messages(5)[-1]
-    task_id = identity("chat-a", message)
+    key = identity("chat-a", message)
     ledger.begin(5, "chat-a", message)
-    ledger.update(task_id, "DONE", pending_ci(ANSWER))
-    github_ready = False
+    ledger.update(key, "DONE", TaskDecision("NO_ACTION", "Keine Folgeaktion", "Fixture", "", False))
+    ledger.repair_current_ci_tasks()
+    assert ledger.list()[0]["action"] == "WAIT_GITHUB_ACTIONS"
+    ready = False
 
     def cli(*args):
-        if github_ready and revoke:
+        assert args[:4] == ("api", "graphql", "--hostname", "github.com")
+        assert args[-6:] == ("-f", "owner=acme", "-f", "repo=heating", "-F", "number=11")
+        if ready and revoke:
             store.outbox.set_auto("chat-a", False)
-        return {"url": PULL, "headRefOid": HEAD, "statusCheckRollup": [
-            {"__typename": "CheckRun", "detailsUrl": RUN + "/job/456",
-             "status": "COMPLETED" if github_ready else "IN_PROGRESS"}]}
+        return payload([check("Test", "123"), check("Build", "124", outcome if ready else None)],
+                       state=outcome if ready else "PENDING")
 
     monkeypatch.setattr(github_pull_checks, "github_cli_json", cli)
+    monitor = GitHubRunMonitor(store, start_thread=False)
+    links = TaskRunLinks(store, monitor)
+    monitor.poll_chat_ci = links.poll_chat_ci
+    monitor.poll_once()
+    initial = links.pull_result(key)
+    assert initial["state"] == "pending"
+    assert task_view(ledger.list()[0], None, pull_result=initial)["headline"] == "PR-Checks werden überwacht"
+    assert store.outbox.suggested_reply(5, "chat-a", "a1", message["sha256"]) is None
 
-    def api(_request):
-        return httpx.Response(200, json={"id": 123, "html_url": RUN, "status": "completed",
-                                         "conclusion": conclusion, "head_sha": HEAD, "run_attempt": 1})
+    ready = True
+    links.pull_progress.clear()
+    monitor.poll_once()
+    result = links.pull_result(key)
+    assert result["state"] == ("paused" if revoke else outcome.lower())
+    assert store.outbox.suggested_reply(5, "chat-a", "a1", message["sha256"]) == colour
+    # A previous "Weiter" may lead into CI. The continuation loop guard still
+    # applies when the new proposal is another "Weiter".
+    automatic = store.outbox.ready_reply(5, "chat-a")
+    assert (automatic["text"] if automatic else None) == (colour if observed else None)
+    if colour and automatic is None:
+        store.outbox.send_suggestion(5, "chat-a", "a1", message["sha256"], colour)
+        assert store.outbox.ready_reply(5, "chat-a")["text"] == colour
+    assert store.outbox.ready_reply(5, "chat-other") is None
 
-    with httpx.Client(transport=httpx.MockTransport(api)) as client:
-        monitor = GitHubRunMonitor(store, client=client, start_thread=False)
-        links = TaskRunLinks(store, monitor)
-        monitor.poll_pull_requests = links.poll_pull_requests
-        monitor.poll_once()
-        assert links.pull_status(task_id) == "pending"
-        assert task_view(ledger.list()[0], None, pull_status="pending")["headline"] == "PR-Checks werden überwacht"
-        assert store.outbox.ready_reply(5, "chat-a") is None
 
-        github_ready = True
-        links.pull_progress.clear()
-        monitor.poll_once()
-        if revoke:
-            assert links.status(task_id) is None
-            assert monitor.list() == []
-            assert store.outbox.ready_reply(5, "chat-a") is None
-            return
-        assert links.status(task_id)["url"] == RUN
-        assert ledger.list()[0]["run_resolution"] == "direct_pull_request"
-        monitor.poll_once()
-        assert links.status(task_id)["run"]["conclusion"] == conclusion
-        assert store.outbox.suggested_reply(5, "chat-a", "a1", message["sha256"]) == colour
-        reply = store.outbox.ready_reply(5, "chat-a")
-        assert (reply["text"] if reply else None) == (colour if observed else None)
-        assert store.outbox.ready_reply(5, "chat-other") is None
+@pytest.mark.parametrize("matches_source", [False, True])
+def test_current_exact_run_colour_request_is_monitored_without_confirmation(tmp_path, matches_source):
+    store = ChatStore(tmp_path / "chat.sqlite")
+    store.outbox.set_auto("chat-a", True)
+    answer = f"CI-Status prüfen\n\n[Workflow]({RUN}123)\n\nBitte das Ergebnis mit `grün` oder `rot` melden."
+    store.put(ChatSnapshot(tab_id=5, conversation_id="chat-a", title="CI", generating=False,
+                           document_nonce="1" * 36,
+                           messages=[{"role": "assistant", "message_id": "a1", "text": answer, "complete": True}]))
+    ledger = TaskLedger(store)
+    message = store.messages(5)[-1]
+    key = identity("chat-a", message)
+    ledger.begin(5, "chat-a", message)
+    ledger.update(key, "DONE", TaskDecision(
+        "WAIT_GITHUB_ACTIONS", "CI abwarten", "Fixture", "", False, github_run_url=RUN + ("123" if matches_source else "124"),
+        run_resolution="unique",
+    ))
+    monitor = GitHubRunMonitor(store, start_thread=False)
+    links = TaskRunLinks(store, monitor)
+    monitor.poll_chat_ci = links.poll_chat_ci
+    monitor.poll_once()
+    link = links.status(key)
+    if matches_source:
+        assert link["url"] == RUN + "123" and link["approved"]
+        assert link["run"]["status"] == "PENDING"
+    else:
+        assert link is None and not monitor.list()

@@ -14,6 +14,7 @@ let selection = null;
 let chatsKey = "";
 let pendingKey = "";
 let runsKey = "";
+let activityKey = "";
 let detailKey = "";
 let refreshing = false;
 let refreshAgain = false;
@@ -117,8 +118,9 @@ function renderChats(chats) {
   if (!chats.length) byId("chat-list").append(node("p", "Kein Chat verbunden.", "muted"));
 }
 
-function renderPending(pending, chats) {
-  byId("pending").replaceChildren(...pending.map((item) => {
+function renderPending(pending, chats, elementId = "pending") {
+  const container = byId(elementId);
+  container.replaceChildren(...pending.map((item) => {
     const card = node("article", "", "card");
     const chat = chats.find((entry) => entry.conversation_id === item.conversation_id);
     card.append(node("span", item.label, "pill warning"), node("h3", item.chat_title || "Unbenannter Chat"));
@@ -134,7 +136,11 @@ function renderPending(pending, chats) {
     card.append(actions);
     return card;
   }));
-  if (!pending.length) byId("pending").append(node("p", "Derzeit ist keine Eingabe oder Prüfung offen.", "card muted"));
+  if (!pending.length && elementId === "pending") container.append(node("p", "Derzeit ist keine Eingabe oder Prüfung offen.", "card muted"));
+  if (pending.length && elementId === "archive") {
+    container.prepend(actionButton("Angezeigte Hinweise als gesehen markieren", "pending/ack",
+      {task_ids: pending.map((item) => item.task_id)}));
+  }
 }
 
 function renderRuns(runs) {
@@ -164,16 +170,66 @@ function renderRuns(runs) {
 function renderOverview(data) {
   const chats = [...data.chats].sort((a, b) => a.tab_id - b.tab_id);
   const newChatsKey = JSON.stringify(chats);
-  const newPendingKey = JSON.stringify(data.pending);
-  const newRunsKey = JSON.stringify(data.runs);
+  const newPendingKey = JSON.stringify([data.pending, data.archived]);
+  const newRunsKey = JSON.stringify([data.runs, data.pull_results]);
+  const newActivityKey = JSON.stringify(data.reply_history);
   const chatsChanged = chatsKey !== newChatsKey;
   if (chatsChanged) renderChats(chats);
-  if (chatsChanged || pendingKey !== newPendingKey) renderPending(data.pending, chats);
-  if (runsKey !== newRunsKey) renderRuns(data.runs);
+  if (chatsChanged || pendingKey !== newPendingKey) {
+    renderPending(data.pending, chats);
+    renderPending(data.archived, chats, "archive");
+    byId("archived").hidden = !data.archived.length;
+  }
+  if (runsKey !== newRunsKey) {
+    renderRuns(data.runs);
+    if (!data.runs.length && data.pull_results.length) byId("runs").replaceChildren();
+    byId("pull-results").replaceChildren(...data.pull_results.map(pullCard));
+  }
+  if (activityKey !== newActivityKey) renderReplies(byId("reply-history"), data.reply_history);
   chatsKey = newChatsKey;
   pendingKey = newPendingKey;
   runsKey = newRunsKey;
+  activityKey = newActivityKey;
   byId("targets").textContent = data.ssh_targets.join(", ") || "Keine Zielliste geladen. Starte den Worker mit --targets.";
+}
+
+const checkLabels = {
+  success: "Erfolgreich", failure: "Fehlgeschlagen", pending: "Läuft",
+  missing: "Wartet auf Checks", unavailable: "Abfrage fehlgeschlagen", incomplete: "Checkliste unvollständig",
+  cancelled: "Abgebrochen", skipped: "Übersprungen", neutral: "Neutral", unknown: "Ergebnis offen",
+  paused: "Pausiert",
+};
+
+function pullCard(pull) {
+  const match = /\/pull\/([0-9]+)\/checks$/.exec(pull.url);
+  const card = node("article", "", "card turn");
+  card.append(node("h3", "PR #" + (match?.[1] || "?") + (pull.chat_title ? " · " + pull.chat_title : "")));
+  card.append(node("span", checkLabels[pull.state], pull.state === "failure" ? "pill warning" : "pill"));
+  if (pull.head_sha) card.append(node("p", "Commit " + pull.head_sha.slice(0, 12), "meta"));
+  for (const check of pull.checks) {
+    const row = node("p", "", "turn");
+    const checkLink = link(check.run_url, check.name);
+    row.append(checkLink || node("span", check.name), node("span",
+      " · " + (checkLabels[check.state] || "Unbekannt") + (check.required ? " · Erforderlich" : ""), "meta"));
+    card.append(row);
+  }
+  const checksLink = link(pull.url, "PR-Checks öffnen");
+  if (checksLink) card.append(checksLink);
+  return card;
+}
+
+function renderReplies(container, replies) {
+  const states = {
+    READY: "In Warteschlange", SENDING: "Versand läuft", SENT: "Im Chat angekommen",
+    FAILED: "Versand fehlgeschlagen", CANCELLED: "Abgebrochen",
+  };
+  container.replaceChildren(...replies.map((reply) => {
+    const row = node("p", "„" + reply.text + "“ · " + (states[reply.status] || reply.status), "turn");
+    const when = new Date(reply.updated_at * 1000).toLocaleString("de-DE");
+    row.append(node("span", " · " + reply.title + " · " + when, "meta"));
+    return row;
+  }));
+  if (!replies.length) container.append(node("p", "Noch keine Kurzantwort übermittelt.", "muted"));
 }
 
 function renderSsh(preview) {
@@ -244,7 +300,38 @@ function renderDetail(detail, endpoint) {
   }
   if (runLink) actions.append(runLink);
   if (actions.childElementCount) task.append(actions);
-  task.append(node("p", detail.auto_reply ? "Autoantwort für diesen Chat aktiv" : "Autoantwort für diesen Chat aus", "meta turn"));
+  if (detail.pull_result) task.append(pullCard(detail.pull_result));
+  const replyCard = byId("chat-replies");
+  const label = node("label", "", "check-label");
+  const checkbox = node("input");
+  checkbox.type = "checkbox";
+  checkbox.checked = detail.auto_reply;
+  checkbox.disabled = !detail.online;
+  checkbox.addEventListener("change", async () => {
+    checkbox.disabled = true;
+    try {
+      await request(endpoint + "/auto-reply", {enabled: checkbox.checked});
+      report("Autoantwort-Einstellung gespeichert.");
+    } catch (error) {
+      checkbox.checked = detail.auto_reply;
+      report(error.message);
+    } finally {
+      checkbox.disabled = false;
+      refresh();
+    }
+  });
+  label.append(checkbox, node("span", "Autoantwort für diesen Chat"));
+  replyCard.replaceChildren(node("h2", "Kurzantworten"), label);
+  if (detail.current && answer && detail.reply_suggestion) {
+    const suggestion = detail.reply_suggestion;
+    replyCard.append(node("p", "Vorschlag „" + suggestion + "“", "turn"),
+      actionButton("„" + suggestion + "“ senden", endpoint + "/action", {
+        kind: "send_reply", message_id: answer.message_id, sha256: answer.sha256, text: suggestion,
+      }, true));
+  }
+  const replies = node("div");
+  renderReplies(replies, detail.reply_history);
+  replyCard.append(replies);
   byId("turns").replaceChildren(...detail.messages.map((message) => {
     const item = node("article", "", "turn");
     item.append(node("h3", message.role === "assistant" ? "ChatGPT" : "Du"),

@@ -99,6 +99,7 @@ class TaskLedger:
                 title='', reason='', model='', truncated=0, github_run_url=NULL,
                 analysis_details='{}', updated_at=?, tab_id=?, answer_text=?,
                 notified=0, acknowledged=0 WHERE task_id=?""", (time.time(), tab_id, msg["text"], task_id))
+            db.execute("DELETE FROM task_github_pull_results WHERE task_id=?", (task_id,))
         return True
 
     def update(self, task_id: str, status: str, decision: TaskDecision | None = None,
@@ -155,7 +156,10 @@ class TaskLedger:
         placeholders = ",".join("?" for _ in actions)
         with self.lock, self.store.connect() as db:
             rows = db.execute(f"""SELECT t.task_id,t.action,t.title,t.reason,t.notified,
-                t.analysis_details,COALESCE(NULLIF(trim(c.title),''),t.chat_title),t.conversation_id
+                t.analysis_details,COALESCE(NULLIF(trim(c.title),''),t.chat_title),t.conversation_id,
+                EXISTS (SELECT 1 FROM messages m WHERE m.tab_id=c.tab_id
+                    AND m.ordinal=(SELECT max(ordinal) FROM messages WHERE tab_id=c.tab_id)
+                    AND m.message_id=t.message_id AND m.sha256=t.answer_sha256)
                 FROM chat_tasks t
                 LEFT JOIN chats c ON c.tab_id=t.tab_id AND c.conversation_id=t.conversation_id
                 WHERE t.status='DONE' AND t.acknowledged=0 AND t.action IN ({placeholders})
@@ -164,11 +168,15 @@ class TaskLedger:
             **json.loads(row[5]), "task_id": row[0], "action": row[1], "title": row[2],
             "reason": row[3], "notified": bool(row[4]), "chat_title": row[6],
             "conversation_id": row[7],
+            "current": bool(row[8]),
         } for row in rows]
 
     def acknowledge_user_action(self, task_id: str):
+        self.acknowledge_user_actions([task_id])
+
+    def acknowledge_user_actions(self, task_ids: list[str]):
         with self.lock, self.store.connect() as db:
-            db.execute("UPDATE chat_tasks SET acknowledged=1 WHERE task_id=?", (task_id,))
+            db.executemany("UPDATE chat_tasks SET acknowledged=1 WHERE task_id=?", ((key,) for key in task_ids))
 
     def repair_current_ci_tasks(self):
         """Repair already classified live replies while retaining their identity."""
@@ -176,13 +184,13 @@ class TaskLedger:
             rows = db.execute("""SELECT DISTINCT t.task_id,t.action,m.text FROM chat_tasks t
                 JOIN chats c ON c.conversation_id=t.conversation_id
                 JOIN messages m ON m.tab_id=c.tab_id AND m.message_id=t.message_id AND m.sha256=t.answer_sha256
-                WHERE t.status='DONE' AND t.action IN ('REVIEW_COMMAND','USER_INPUT_REQUIRED')
+                WHERE t.status='DONE' AND t.action IN ('REVIEW_COMMAND','USER_INPUT_REQUIRED','NO_ACTION')
                   AND c.generating=0
                   AND m.role='assistant' AND m.complete=1 AND c.updated_at>=?
                   AND m.ordinal=(SELECT max(ordinal) FROM messages WHERE tab_id=c.tab_id)""",
                 (time.time() - STALE_SECONDS,)).fetchall()
             for task_id, action, answer in rows:
-                if decision := pending_ci(answer, result_request_only=action == "USER_INPUT_REQUIRED"):
+                if decision := pending_ci(answer, result_request_only=action != "REVIEW_COMMAND"):
                     self.write(db, task_id, "DONE", decision)
             # Re-extraction can add a link to the same visible reply, which
             # creates a new digest without a new browser completion.

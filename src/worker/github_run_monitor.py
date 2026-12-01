@@ -124,11 +124,10 @@ def github_cli_json(*arguments):
 def read_run_with_cli(address: RunAddress) -> dict | None:
     return github_cli_json("api", "--hostname", "github.com", "--method", "GET",
                            f"repos/{address.owner}/{address.repo}/actions/runs/{address.run_id}",
-                           "--jq", "{id,status,conclusion,html_url,name,run_attempt,head_sha}")
+                           "--jq", "{id,status,conclusion,html_url,name,run_attempt}")
 
 
-def read_run(address: RunAddress, *, client: httpx.Client | None = None,
-             expected_head: str | None = None) -> dict:
+def read_run(address: RunAddress, *, client: httpx.Client | None = None) -> dict:
     token = os.environ.get("GITHUB_TOKEN", "")
     headers = {"Accept": "application/vnd.github+json",
                "X-GitHub-Api-Version": "2022-11-28",
@@ -159,8 +158,6 @@ def read_run(address: RunAddress, *, client: httpx.Client | None = None,
         raise GitHubMonitorError("github_request_failed") from exc
     if not isinstance(data, dict) or data.get("id") != address.run_id:
         raise GitHubMonitorError("unexpected_github_run_id")
-    if expected_head is not None and data.get("head_sha") != expected_head:
-        raise GitHubMonitorError("github_run_head_mismatch")
     status = data.get("status")
     conclusion = data.get("conclusion")
     if (not isinstance(status, str) or status not in STATUSES or
@@ -191,7 +188,7 @@ class GitHubRunMonitor:
         self.lock = threading.RLock()
         self.stop_event = threading.Event()
         self.wakeup = threading.Event()
-        self.poll_pull_requests = None
+        self.poll_chat_ci = None
         with self.store.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             db.execute("""CREATE TABLE IF NOT EXISTS watched_github_runs (
@@ -323,11 +320,11 @@ class GitHubRunMonitor:
                     (result["status"], result["conclusion"], result["name"],
                      time.time(), time.time()+self.interval,
                      0 if finished else 1, result["run_attempt"], result["run_attempt"], url))
-        if self.poll_pull_requests and not self.stop_event.is_set():
+        if self.poll_chat_ci and not self.stop_event.is_set():
             with self.store.connect() as db:
                 pause = db.execute("SELECT until FROM github_poll_pause WHERE id=1").fetchone()
             if not pause or pause[0] <= time.time():
-                self.poll_pull_requests()
+                self.poll_chat_ci()
 
     def _loop(self):
         while not self.stop_event.is_set():

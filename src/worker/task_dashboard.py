@@ -17,7 +17,16 @@ ACTION_LABELS = {
 }
 
 
-def task_view(task: dict | None, link: dict | None, *, pull_status: str | None = None) -> dict:
+PULL_LABELS = {
+    "success": "PR-Checks erfolgreich", "failure": "PR-Checks fehlgeschlagen",
+    "pending": "PR-Checks werden überwacht", "missing": "Warte auf PR-Checks",
+    "incomplete": "PR-Checkliste unvollständig", "unavailable": "PR-Abfrage fehlgeschlagen",
+    "unknown": "PR-Checks beendet · Ergebnis offen",
+    "paused": "PR-Überwachung pausiert",
+}
+
+
+def task_view(task: dict | None, link: dict | None, *, pull_result: dict | None = None) -> dict:
     """Return the primary message and one clear action for the selected task."""
     if task is None:
         return {
@@ -77,15 +86,19 @@ def task_view(task: dict | None, link: dict | None, *, pull_status: str | None =
         result["workflow"] = checks or "Pull Request erwähnt · Run-Link fehlt"
         result["next_step"] = ("PR-Checks prüfen." if checks else
                                "Für die Zuordnung fehlt der GitHub-Link zum Pull Request oder zum CI-Run.")
-        if pull_status:
+        if pull_result:
+            state = pull_result["state"]
             result["next_step"] = {
                 "pending": "Der Worker wartet auf den Abschluss der GitHub-Checks.",
                 "missing": "GitHub hat für den aktuellen Commit noch keine Checks gemeldet.",
-                "ambiguous": "GitHub meldet mehrere Runs oder weitere Checks. Ein konkreter Run-Link würde die Zuordnung klären.",
-                "unavailable": "Der Worker konnte die Checks nicht verifizieren und versucht es erneut.",
-                "verified": "Das Ergebnis wird dem GitHub-Run zugeordnet.",
-            }[pull_status]
-            result["headline"] = "PR-Checks werden überwacht"
+                "incomplete": "GitHub hat die Checkliste nur teilweise geliefert.",
+                "unavailable": "Der Worker versucht die Abfrage erneut.",
+                "success": "Die ausgewerteten Checks sind erfolgreich.",
+                "failure": "Mindestens ein ausgewerteter Check ist fehlgeschlagen.",
+                "unknown": "Die ausgewerteten Checks ergeben keine eindeutige Farbmeldung.",
+                "paused": "Die Überwachung läuft für einen aktiven Chat mit eingeschalteter Autoantwort.",
+            }[state]
+            result["headline"] = PULL_LABELS[state]
         result["url"] = checks
         return result
     if not link:

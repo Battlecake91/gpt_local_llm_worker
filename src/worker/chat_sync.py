@@ -91,6 +91,10 @@ class ChatStore:
             db.execute("""CREATE TABLE IF NOT EXISTS chat_tab_documents (
                 tab_id INTEGER PRIMARY KEY, nonce TEXT NOT NULL
             )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS task_github_pull_results (
+                task_id TEXT PRIMARY KEY, url TEXT NOT NULL, head_sha TEXT,
+                state TEXT NOT NULL, checks TEXT NOT NULL, updated_at REAL NOT NULL
+            )""")
         self.outbox = ChatOutbox(self)
 
     @contextmanager

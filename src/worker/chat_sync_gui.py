@@ -476,7 +476,7 @@ def main():
                                            not (task and task["status"] in ("QUEUED", "ANALYZING")))
 
             link = run_links.status(task["task_id"]) if task else None
-            pull_status = run_links.pull_status(task["task_id"]) if task else None
+            pull_result = run_links.pull_result(task["task_id"]) if task else None
             if task and task.get("run_resolution") == "pull_request":
                 link = None
             if link and not link["approved"] and (task["status"] != "DONE" or
@@ -501,7 +501,7 @@ def main():
                     "Für diese Antwort wurde noch kein automatischer Analyseauftrag empfangen.",
                     "Die ausgewählte Antwort kann manuell analysiert werden.")
             else:
-                state = task_view(task, link, pull_status=pull_status)
+                state = task_view(task, link, pull_result=pull_result)
                 headline = state["headline"]
                 explanation = "\n".join(part for part in (
                     task.get("summary"), task["reason"]) if part) or "Keine Begründung gespeichert."
@@ -553,7 +553,7 @@ def main():
             self.review_details.setVisible(is_review)
 
             if task:
-                state = task_view(task, link, pull_status=pull_status)
+                state = task_view(task, link, pull_result=pull_result)
                 self.proposed_run.setText(state["workflow"])
                 self.approve_run.setText(state["button"])
                 self.approve_run.setVisible(state["can_approve"] and analyze_ok)

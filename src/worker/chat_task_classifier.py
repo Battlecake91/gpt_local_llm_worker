@@ -80,6 +80,8 @@ COLOUR_RESULT = rf"{COLOUR_QUOTES}(?:grün{COLOUR_SEPARATOR}rot|rot{COLOUR_SEPAR
 CI_RESULT_REQUEST = re.compile(
     rf"^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?(?:bitte[ \t]+)?(?:"
     rf"(?:das[ \t]+)?(?:ci[- ])?ergebnis[ \t]+(?:bitte[ \t]+)?mit[ \t]+{COLOUR_RESULT}[ \t]+melden\b|"
+    rf"(?:den[ \t]+)?(?:ci(?:-workflow)?|workflow|pr-checks)[ \t]+überwachen[ \t]+und[ \t]+"
+    rf"(?:(?:das[ \t]+)?ergebnis[ \t]+mit[ \t]+)?{COLOUR_RESULT}[ \t]+melden\b|"
     rf"(?:melde|antworte)[ \t]+(?:bitte[ \t]+)?(?:mir[ \t]+)?"
     rf"(?:(?:das|den)[ \t]+(?:ci[- ])?(?:ergebnis|status)[ \t]+)?"
     rf"(?:(?:nur|ausschließlich)[ \t]+)?(?:mit[ \t]+)?{COLOUR_RESULT}(?!\w))",
@@ -90,6 +92,11 @@ CI_ADDITIONAL_USER_STEP = re.compile(
     r"(?:lade|installiere|erteile|bestätige|entscheide|wähle|führe|teste)\b",
     re.IGNORECASE | re.MULTILINE,
 )
+HYPHENATED_LABEL = re.compile(r"[A-Za-z]+-[A-Za-z]\w*")
+POWERSHELL_VERB = re.compile(
+    r"^(?:add|clear|copy|disable|enable|enter|exit|export|find|format|get|import|install|invoke|"
+    r"join|measure|move|new|open|read|receive|remove|rename|reset|resolve|restart|restore|"
+    r"save|select|send|set|show|split|start|stop|test|uninstall|update|wait|where|write)-", re.IGNORECASE)
 
 
 class ClassificationError(ValueError):
@@ -146,7 +153,8 @@ def pending_ci(answer: str, sources: list[CommandSource] | None = None, *,
         return None
     if sources is None:
         sources = reviewable_sources(answer)
-    if sources:
+    if any(not source.in_prose or not HYPHENATED_LABEL.fullmatch(source.text.strip())
+           or POWERSHELL_VERB.match(source.text.strip()) for source in sources):
         return None
     if len(runs) == 1:
         return TaskDecision("WAIT_GITHUB_ACTIONS", "CI abwarten",

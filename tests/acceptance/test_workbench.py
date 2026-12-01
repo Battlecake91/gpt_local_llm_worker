@@ -9,6 +9,7 @@ import pytest
 import uvicorn
 
 from test_active_chat import until
+from worker.chat_outbound import DraftClaim, DraftReceipt
 from worker.chat_runtime import ChatRuntime
 from worker.chat_sync import ChatMessage, ChatSnapshot, ChatStore
 from worker.chat_task_classifier import ChatTaskClassifier, TaskDecision
@@ -23,14 +24,19 @@ pytestmark = pytest.mark.acceptance
 RUN = "https://github.com/acme/worker/actions/runs/123"
 
 
-def seed(runtime, tab_id, cid, title, text, decision):
+def seed(runtime, tab_id, cid, title, text, decision, *, paired=False):
+    messages = [ChatMessage(role="assistant", message_id="answer-1", text=text, complete=True)]
+    if paired:
+        messages.insert(0, ChatMessage(role="user", message_id="prompt-1", text="Wie läuft der Test?", complete=True))
     runtime.store.put(ChatSnapshot(
         tab_id=tab_id, conversation_id=cid, title=title, generating=False,
-        messages=[ChatMessage(role="assistant", message_id="answer-1", text=text, complete=True)],
+        document_nonce="1" * 36 if paired else None, messages=messages,
     ))
-    message = runtime.store.messages(tab_id)[0]
+    message = runtime.store.messages(tab_id)[-1]
     runtime.tasks.ledger.begin(tab_id, cid, message)
-    runtime.tasks.ledger.update(identity(cid, message), "DONE", decision)
+    key = identity(cid, message)
+    runtime.tasks.ledger.update(key, "DONE", decision)
+    return key
 
 
 def test_workbench_overview_chat_and_ci_in_chromium(tmp_path):
@@ -54,7 +60,21 @@ def test_workbench_overview_chat_and_ci_in_chromium(tmp_path):
              TaskDecision("USER_INPUT_REQUIRED", "Typenschild fehlt", "Foto fehlt", "fixture", False,
                           required_input="Foto vom Typenschild hochladen", required_input_kind="FILE_UPLOAD"))
         seed(runtime, 6, "ci", "Integration", "Der Workflow läuft. " + RUN,
-             TaskDecision("WAIT_GITHUB_ACTIONS", "Worker CI", "GitHub-Run prüfen", "fixture", False, RUN))
+             TaskDecision("WAIT_GITHUB_ACTIONS", "Worker CI", "GitHub-Run prüfen", "fixture", False, RUN),
+             paired=True)
+        seed(runtime, 8, "old", "Früherer Chat", "Bitte auswählen.",
+             TaskDecision("USER_INPUT_REQUIRED", "Auswahl treffen", "Fixture", "", False))
+        store.remove(8)
+        checks = "https://github.com/acme/worker/pull/9/checks"
+        pull_id = seed(runtime, 9, "pull", "Pull Request", "CI abwarten.",
+                       TaskDecision("WAIT_GITHUB_ACTIONS", "PR", "Fixture", "", False,
+                                    run_resolution="pull_request", github_pull_checks_url=checks))
+        with store.connect() as db:
+            db.execute("INSERT INTO task_github_pull_results VALUES (?,?,?,?,?,?)",
+                       (pull_id, checks, "b" * 40, "pending", json.dumps([
+                           {"name": "Build Linux", "state": "success", "required": True, "run_url": RUN},
+                           {"name": "Build Windows", "state": "pending", "required": True, "run_url": RUN + "4"},
+                       ]), 1))
         seed(runtime, 7, "lab", "SSH-Testsystem", json.dumps({
             "schema_version": 1, "kind": "ssh_batch", "request_id": "lab-check", "target": "lab",
             "working_directory": "/srv/lab", "description": "Synthetische Prüfung",
@@ -83,6 +103,13 @@ def test_workbench_overview_chat_and_ci_in_chromium(tmp_path):
                 expect(page.get_by_text("Lokal verbunden")).to_be_visible()
                 expect(page.get_by_text("Datei hochladen", exact=True)).to_be_visible()
                 expect(page.get_by_text("Foto vom Typenschild hochladen", exact=True)).to_be_visible()
+                expect(page.get_by_text("Build Linux", exact=True)).to_be_visible()
+                expect(page.get_by_text("Build Windows", exact=True)).to_be_visible()
+                expect(page.get_by_text("Früherer Chat", exact=True)).to_be_hidden()
+                page.get_by_text("Ältere und weitere Hinweise", exact=True).click()
+                expect(page.get_by_text("Früherer Chat", exact=True)).to_be_visible()
+                page.get_by_role("button", name="Angezeigte Hinweise als gesehen markieren").click()
+                expect(page.get_by_text("Ältere und weitere Hinweise", exact=True)).to_be_hidden()
                 assert "#" not in page.url
                 assert page.evaluate("document.documentElement.scrollWidth") == 390
                 page.get_by_role("button", name="Chat öffnen").click()
@@ -97,8 +124,20 @@ def test_workbench_overview_chat_and_ci_in_chromium(tmp_path):
                 expect(page.get_by_role("heading", name="GitHub-Überwachung läuft")).to_be_visible()
                 monitor.poll_once()
                 expect(page.get_by_role("heading", name="GitHub-Workflow erfolgreich")).to_be_visible(timeout=7000)
+                checkbox = page.get_by_role("checkbox", name="Autoantwort für diesen Chat")
+                checkbox.check()
+                until(lambda: store.outbox.auto_enabled("ci"), "Chat-Opt-in gespeichert")
+                page.get_by_role("button", name="„grün“ senden").click()
+                replies = page.get_by_role("region", name="Kurzantworten")
+                expect(replies.get_by_text("„grün“ · In Warteschlange", exact=False)).to_be_visible()
+                job = store.outbox.ready_reply(6, "ci")
+                claim = store.outbox.claim(job["job_id"], DraftClaim(
+                    tab_id=6, conversation_id="ci", document_nonce="1" * 36, text="grün", approved_reply=True))
+                assert store.outbox.finish(job["job_id"], DraftReceipt(
+                    claim_id=claim["claim_id"], status="SENT", observed_message_id="observed-reply"))
+                expect(replies.get_by_text("„grün“ · Im Chat angekommen", exact=False)).to_be_visible(timeout=7000)
                 page.reload()
-                expect(page.get_by_text("Erfolgreich", exact=True)).to_be_visible()
+                expect(page.locator("#runs").get_by_text("Erfolgreich", exact=True)).to_be_visible()
                 page.get_by_role("button", name="Als gesehen markieren").click()
                 expect(page.get_by_text("Derzeit ist keine Eingabe oder Prüfung offen.")).to_be_visible()
                 page.get_by_role("button", name="SSH-Vorbereitung").click()
