@@ -35,6 +35,3 @@ A browser UI is not a stable API. Selectors and completion heuristics must be co
 3. Ollama adapter and reproducible model benchmark.
 4. SSH mock executor and approval gates.
 5. End-to-end integration, explicit opt-in live testing.
-
-## Proposed world subsystem (not yet agreed)
-The supplied avatar viewer was reviewed as a possible basis for a separate virtual-world client. See [viewer review and migration proposal](world/viewer_migration.md) for verified source findings, reuse candidates, architectural options, open decisions and a migration/test sequence. This proposal does not change the SSH protocol, approval requirements or existing agreed decisions.
